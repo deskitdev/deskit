@@ -239,6 +239,17 @@ pub fn snapshot(top_processes: usize) -> Result<Snapshot> {
 
 /// The disk that holds `path`, for showing free space next to an action that
 /// changes it. `None` when no mounted disk contains the path.
+/// The program file of every running process that reveals one.
+pub fn running_programs() -> Result<Vec<std::path::PathBuf>> {
+    let mut sys = System::new()?;
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    Ok(sys
+        .processes()
+        .values()
+        .filter_map(|process| process.exe().map(std::path::Path::to_path_buf))
+        .collect())
+}
+
 pub fn disk_for(path: &std::path::Path) -> Result<Option<Disk>> {
     let disks = Disks::new_with_refreshed_list()?;
     Ok(disks

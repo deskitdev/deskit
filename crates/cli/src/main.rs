@@ -10,14 +10,16 @@ use std::time::{Instant, SystemTime};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use deskit_core::held::{self, HOLD_PERIOD, Hold, KeepList, Released, Store};
-use deskit_core::{Env, analyze, clean, format, purge, status};
+use deskit_core::{Env, analyze, clean, format, purge, status, uninstall};
 use serde::Serialize;
 
 use crate::plain::Style;
 
 /// Clean, analyze and monitor your machine.
+///
+/// Run on its own in a terminal, dkit opens a menu.
 #[derive(Parser)]
-#[command(name = "dkit", version, about, arg_required_else_help = true)]
+#[command(name = "dkit", version, about)]
 struct Cli {
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
@@ -28,7 +30,7 @@ struct Cli {
     plain: bool,
 
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -72,6 +74,12 @@ enum Command {
     /// again. They are moved aside, not deleted: `dkit undo` puts them back
     /// for 7 days. In a terminal this opens a list to review first.
     Purge(PurgeArgs),
+    /// Remove an app together with what it left behind (macOS).
+    ///
+    /// The app and its settings and data are moved aside, not deleted:
+    /// `dkit undo` puts them back for 7 days. In a terminal this opens a
+    /// list to choose an app from, then a list to review.
+    Uninstall(UninstallArgs),
     /// Put back what a clean or purge moved aside.
     ///
     /// On its own this puts back everything the latest run is holding. Name
@@ -125,6 +133,27 @@ enum KeepAction {
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
+}
+
+#[derive(clap::Args)]
+struct UninstallArgs {
+    /// The app: its name, its bundle identifier or its path.
+    app: Option<String>,
+    /// List the apps Deskit can see, and which it can remove.
+    #[arg(long, conflicts_with_all = ["app", "dry_run", "yes"])]
+    list: bool,
+    /// Show what would be removed without changing anything.
+    #[arg(long, requires = "app", conflicts_with_all = ["yes", "release", "hold"])]
+    dry_run: bool,
+    /// Uninstall without the review screen. Needed when not in a terminal.
+    #[arg(long, short, requires = "app")]
+    yes: bool,
+    /// Free all the space straight away. Nothing can be undone.
+    #[arg(long, requires = "yes")]
+    release: bool,
+    /// Hold everything for undo, including caches and logs.
+    #[arg(long, requires = "yes", conflicts_with = "release")]
+    hold: bool,
 }
 
 #[derive(clap::Args)]
@@ -215,7 +244,14 @@ fn run(cli: Cli) -> Result<()> {
         json: cli.json,
         interactive: !cli.json && !cli.plain && std::io::stdout().is_terminal(),
     };
-    match cli.command {
+    let command = match cli.command {
+        Some(command) => command,
+        None => match choose_from_menu(mode)? {
+            Some(command) => command,
+            None => return Ok(()),
+        },
+    };
+    match command {
         Command::Status { .. } if mode.interactive => tui::status::run(),
         Command::Status { top } => {
             let snap = status::snapshot(top)?;
@@ -243,6 +279,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Clean(args) => run_clean(mode, args),
         Command::Purge(args) => run_purge(mode, args),
+        Command::Uninstall(args) => run_uninstall(mode, args),
         Command::Undo { run, paths } => {
             let env = Env::from_system()?;
             let here = std::env::current_dir()?;
@@ -274,6 +311,87 @@ fn run(cli: Cli) -> Result<()> {
         Command::Mcp => mcp::run(),
         Command::Release { run, yes } => run_release(mode, run, yes),
     }
+}
+
+fn run_uninstall(mode: Mode, args: UninstallArgs) -> Result<()> {
+    let env = Env::from_system()?;
+    let keep = KeepList::load(&env)?;
+    let env = env.with_keep(keep.paths);
+    // Without the process list an app in use cannot be told apart, so the
+    // list is required rather than guessed empty.
+    let running = status::running_programs()?;
+    let apps = uninstall::list(&env, &running)?;
+
+    let app = match args.app {
+        Some(query) if !args.list => uninstall::find(&query, &apps)?,
+        // No app named: a person chooses one; anything else gets the list.
+        None if !args.list && mode.interactive => match tui::apps::run(apps.clone())? {
+            Some(app) => app,
+            None => {
+                println!("Nothing was changed.");
+                return Ok(());
+            }
+        },
+        _ => {
+            return emit(mode, &apps, || {
+                plain::uninstall::render_apps(&apps, Style::detect())
+            });
+        }
+    };
+    let plan = uninstall::plan(&app, &apps, &env);
+
+    if args.dry_run {
+        #[derive(Serialize)]
+        struct Preview<'a> {
+            dry_run: bool,
+            #[serde(flatten)]
+            plan: &'a uninstall::Plan,
+        }
+        return emit(
+            mode,
+            &Preview {
+                dry_run: true,
+                plan: &plan,
+            },
+            || plain::uninstall::render(&plan, env.home(), Style::detect()),
+        );
+    }
+    if let Some(reason) = &app.blocked {
+        anyhow::bail!(
+            "{} cannot be removed: it {reason}. Nothing was changed.",
+            app.name
+        );
+    }
+
+    let (targets, hold) = if args.yes {
+        (plan.selected_targets(), hold_from(args.release, args.hold))
+    } else if mode.interactive {
+        let disk = status::disk_for(env.home()).ok().flatten();
+        match tui::clean::run_uninstall(plan, env.home().to_path_buf(), disk)? {
+            Some(choice) => (choice.targets, choice.hold),
+            None => {
+                println!("Nothing was changed.");
+                return Ok(());
+            }
+        }
+    } else {
+        anyhow::bail!(
+            "uninstalling moves an app and its data, so it needs a go-ahead when no one is at \
+             the terminal. Preview with `dkit uninstall {name} --dry-run`, then run \
+             `dkit uninstall {name} --yes`. Nothing was changed.",
+            name = app.name
+        );
+    };
+
+    carry_out(
+        mode,
+        &env,
+        &targets,
+        hold,
+        plain::runs::UNINSTALL,
+        &[(app.bundle_id.as_str(), app.name.as_str())],
+        uninstall::execute,
+    )
 }
 
 /// JSON shape for `dkit keep`: the list as it now stands, and what this
@@ -334,6 +452,25 @@ fn run_keep(mode: Mode, action: Option<KeepAction>) -> Result<()> {
             )
         },
     )
+}
+
+/// `dkit` with no command: a menu for a person at a terminal. Anything else
+/// gets the help text and a failing exit code, since a script that runs a
+/// bare `dkit` has made a mistake and should not be left waiting on a menu.
+fn choose_from_menu(mode: Mode) -> Result<Option<Command>> {
+    use clap::CommandFactory;
+    if !mode.interactive {
+        Cli::command().print_help()?;
+        std::process::exit(2);
+    }
+    let env = Env::from_system()?;
+    let disk = status::disk_for(env.home()).ok().flatten();
+    let here = std::env::current_dir()?;
+    let Some(word) = tui::home::run(env.home().to_path_buf(), here, disk)? else {
+        return Ok(None);
+    };
+    // Parsed like typed input, so the menu and the command line cannot drift.
+    Ok(Cli::parse_from(["dkit", word]).command)
 }
 
 /// Prints `value` as JSON, or the text from `render`.

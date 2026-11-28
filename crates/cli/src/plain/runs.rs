@@ -36,6 +36,12 @@ pub const PURGE: Wording = Wording {
     nothing_moved: "Nothing was purged",
 };
 
+pub const UNINSTALL: Wording = Wording {
+    done: "Uninstalled",
+    nothing_found: "Nothing to uninstall",
+    nothing_moved: "Nothing was uninstalled",
+};
+
 pub struct CleanReport<'a> {
     pub wording: Wording,
     pub outcome: &'a Outcome,

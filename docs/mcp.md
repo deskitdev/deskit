@@ -39,6 +39,9 @@ Nothing is sent anywhere by Deskit. The server runs on your machine and talks on
 | `clean` | Carries out a clean that was previewed | Yes |
 | `purge_preview` | Build folders in old projects | No |
 | `purge` | Carries out a purge that was previewed | Yes |
+| `apps` | Installed apps, and which can be removed (macOS) | No |
+| `uninstall_preview` | What removing one app would take | No |
+| `uninstall` | Carries out an uninstall that was previewed | Yes |
 | `undo` | Puts held items back, all or chosen ones | Yes |
 | `history` | Past cleans and purges, and what became of each item | No |
 | `keep_list` | Your keep list | No |
@@ -48,19 +51,19 @@ Nothing is sent anywhere by Deskit. The server runs on your machine and talks on
 
 These limits are in the program, not in instructions the assistant could ignore:
 
-- **It cannot remove anything it has not previewed.** `clean` and `purge` do not take a description of what to remove. They take a token that a preview returned, and remove exactly what that preview listed. A token works once and expires after ten minutes.
+- **It cannot remove anything it has not previewed.** `clean`, `purge` and `uninstall` do not take a description of what to remove. They take a token that a preview returned, and remove exactly what that preview listed. A token works once and expires after ten minutes.
 - **It cannot make a removal final.** There is no release tool. Anything that costs something to get back is held for 7 days, and only you can end that early, by running `dkit release` in your own terminal.
 - **It cannot skip the hold.** The options `--release` and `--hold` have no counterpart here. As in a normal clean, only files that rebuild themselves are freed at once.
 - **It cannot shorten your keep list.** It can add to it; removing an entry is `dkit keep remove`, by you.
-- **It cannot reach beyond what `dkit` can.** The same limits apply as on the command line: see [what can never be cleaned](commands/clean.md#what-can-never-be-cleaned) and [what purge never does](commands/purge.md#what-purge-never-does).
+- **It cannot reach beyond what `dkit` can.** The same limits apply as on the command line: see [what can never be cleaned](commands/clean.md#what-can-never-be-cleaned), [what purge never does](commands/purge.md#what-purge-never-does) and [what uninstall never does](commands/uninstall.md#what-uninstall-never-does).
 
 Your assistant will also ask before it calls a tool, depending on how you have set it up. That is a second check, on top of these.
 
 ## What a session looks like
 
-1. The assistant calls `clean_preview` or `purge_preview` and shows you the total, the largest groups, and what each costs to get back.
+1. The assistant calls `clean_preview`, `purge_preview` or `uninstall_preview` and shows you the total, the largest groups, and what each costs to get back.
 2. You say what you want. To leave something out, the assistant previews again without it, or adds it to your keep list.
-3. Once you agree, it calls `clean` or `purge` with the token from the preview you saw.
+3. Once you agree, it calls `clean`, `purge` or `uninstall` with the token from the preview you saw.
 4. It reports what was freed and what is held. If you change your mind, it calls `undo`, for everything or for one project.
 
 Everything an assistant does appears in `dkit history`, the same as what you do yourself.
@@ -79,4 +82,3 @@ An agent that can run shell commands but cannot use MCP can drive `dkit` directl
 
 - Only the standard input and output transport is supported: the assistant must be able to start a program on your machine. Remote and browser-only assistants cannot connect.
 - Tested with a scripted client only so far, not yet inside a real assistant.
-- Uninstalling apps is not available yet, here or on the command line.

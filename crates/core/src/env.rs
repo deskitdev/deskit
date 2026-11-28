@@ -107,6 +107,15 @@ impl Env {
             add("APPDATA", from_env("APPDATA"));
         } else {
             add("TMPDIR", from_env("TMPDIR"));
+            if cfg!(target_os = "macos") {
+                // Where apps are installed. The override exists so the
+                // uninstaller can be tried against a folder of fake apps.
+                let apps = from_env("DESKIT_APPLICATIONS_DIR");
+                add(
+                    "APPLICATIONS",
+                    apps.or_else(|| Some(PathBuf::from("/Applications"))),
+                );
+            }
             add("XDG_DATA_HOME", from_env("XDG_DATA_HOME"));
             add(
                 "XDG_CACHE_HOME",

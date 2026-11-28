@@ -21,7 +21,7 @@ A skill is advice the agent is expected to follow. Unlike [`dkit mcp`](mcp.md), 
 1. **No interactive screen without a terminal.** When output is piped or redirected, or with `--plain` or `--json`, every command prints once and exits.
 2. **`--json` works on every command** and prints one JSON document on stdout.
 3. **Errors go to stderr** and the exit code is `1`. With `--json` the error is `{"error": "..."}`.
-4. **Nothing that changes files runs without a go-ahead.** Outside a terminal, `dkit clean`, `dkit purge` and `dkit release` refuse unless `--yes` is given.
+4. **Nothing that changes files runs without a go-ahead.** Outside a terminal, `dkit clean`, `dkit purge`, `dkit uninstall` and `dkit release` refuse unless `--yes` is given.
 5. **Colour is off when piped.** `NO_COLOR=1` forces it off, `FORCE_COLOR=1` forces it on.
 
 ## Safe to run at any time
@@ -34,6 +34,8 @@ dkit analyze <path> --json
 dkit clean --dry-run --json
 dkit clean --rules --json
 dkit purge <path> --dry-run --json
+dkit uninstall --list --json
+dkit uninstall <app> --dry-run --json
 dkit purge --kinds --json
 dkit history --json
 dkit history <run-id> --json
@@ -48,6 +50,7 @@ dkit clean --yes --hold --json      # hold everything; all of it can be undone
 dkit clean --yes --release --json   # free everything at once; nothing can be undone
 dkit purge <path> --yes --json      # move idle projects' build folders aside; undo for 7 days
 dkit purge <path> --yes --release --json   # delete them at once; cannot be undone
+dkit uninstall <app> --yes --json   # move an app and its files aside; undo for 7 days (macOS)
 dkit undo --json                    # put back everything the last clean or purge holds
 dkit undo <run-id> --json
 dkit undo <run-id> <path>... --json # only these items, or what was inside these folders
@@ -163,6 +166,28 @@ Only use `--release` or `dkit release` when the person asks for the space to be 
 - `--min-age <days>` changes what is selected (default 30; 0 selects everything).
 
 `dkit purge --yes --json` prints the same shape as `dkit clean --yes --json`. Before purging for someone, show them the preview: build folders take time and bandwidth to get back.
+
+`dkit uninstall --list --json` prints an array of apps, each with `name`, `bundle_id`, `version`, `path` and `blocked` (`null`, or the reason it cannot be removed).
+
+`dkit uninstall <app> --dry-run --json`
+
+```json
+{
+  "dry_run": true,
+  "app": { "name": "Chat", "bundle_id": "com.example.chat", "version": "3.1", "path": "/Applications/Chat.app", "blocked": null },
+  "total_bytes": 412000000,
+  "item_count": 3,
+  "items": [
+    { "path": "/Applications/Chat.app", "what": "The app", "matched": "app", "recovery": "download", "bytes": 400000000, "is_dir": true, "selected": true },
+    { "path": "/Users/sam/Library/Preferences/com.example.chat.plist", "what": "Settings", "matched": "id", "recovery": "never", "bytes": 4096, "is_dir": false, "selected": true }
+  ],
+  "unreadable": []
+}
+```
+
+- `matched` is `app`, `id` (named exactly by the identifier), `id-related` (identifier plus an ending, or a team prefix) or `name`. Items matched by `name` always have `"selected": false` and are never removed.
+- When `app.blocked` is set, nothing is selected and `dkit uninstall <app> --yes` fails.
+- `dkit uninstall <app> --yes --json` prints the same shape as `dkit clean --yes --json`. An app's settings and data go with it, so show the preview first.
 
 `dkit undo --json`
 

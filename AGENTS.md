@@ -32,11 +32,13 @@ This program moves and deletes files on real machines. These rules are not negot
 
 4. **Purge has its own limits, in [`purge/`](crates/core/src/purge), and they are held to the same standard as the guard.** Purge works under Documents and Desktop, where clean may never go, so it only takes a folder with a known name that still has proof a tool made it. Never add a kind that a name alone can match, and test the near misses.
 
-5. **The MCP server must not gain a way to make a removal final.** In [`mcp/tools.rs`](crates/cli/src/mcp/tools.rs): no release tool, no way to skip holding, no way to shorten the keep list, and removing only by a token from a preview. A test enforces the first three; keep it passing rather than editing it.
+5. **Uninstall has its own limits too, in [`uninstall/`](crates/core/src/uninstall).** It reaches app bundles and the Library folders clean is barred from, so it takes only a bundle from an applications folder and entries whose name carries that app's bundle identifier. A display name is never enough to remove something. Never run it against the machine's real apps: set `DESKIT_APPLICATIONS_DIR` to a folder of fake bundles, alongside a fake `HOME`.
 
-6. **Cleanup rules and purge kinds come from first-hand observation.** Do not copy code or rule lists from other cleanup tools. Describe where you verified a location in the pull request.
+6. **The MCP server must not gain a way to make a removal final.** In [`mcp/tools.rs`](crates/cli/src/mcp/tools.rs): no release tool, no way to skip holding, no way to shorten the keep list, and removing only by a token from a preview. A test enforces the first three; keep it passing rather than editing it.
 
-7. **Ask before every commit or pull request,** and add no AI attribution to either. Commit messages are short: a Conventional Commits subject, and a few terse bullets only when the reason is not obvious from the diff.
+7. **Cleanup rules and purge kinds come from first-hand observation.** Do not copy code or rule lists from other cleanup tools. Describe where you verified a location in the pull request.
+
+8. **Ask before every commit or pull request,** and add no AI attribution to either. Commit messages are short: a Conventional Commits subject, and a few terse bullets only when the reason is not obvious from the diff.
 
 ## Layout
 
@@ -58,10 +60,12 @@ crates/core          deskit-core: all logic. No UI, no printing.
     │   ├── pattern.rs   rule path patterns
     │   ├── guard.rs     what can never be cleaned
     │   └── execute.rs   execute(): the guard applied to the shared move
-    └── purge/       build folders inside projects
-        ├── mod.rs       plan() and execute()
-        ├── kinds.rs     the folder kinds and the proof each needs
-        └── location.rs  where a build folder may be
+    ├── purge/       build folders inside projects
+    │   ├── mod.rs       plan() and execute()
+    │   ├── kinds.rs     the folder kinds and the proof each needs
+    │   └── location.rs  where a build folder may be
+    └── uninstall/   an app with what it left behind (macOS)
+        └── mod.rs       list(), plan(), location(), execute()
 crates/cli           deskit: the dkit binary
 ├── src/
 │   ├── main.rs      arguments, dispatch, JSON shapes

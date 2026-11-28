@@ -7,6 +7,7 @@ pub mod clean;
 pub mod purge;
 pub mod runs;
 pub mod status;
+pub mod uninstall;
 
 use std::io::IsTerminal;
 use std::path::Path;

@@ -21,7 +21,7 @@ use anyhow::{Result, anyhow, bail};
 use deskit_core::held::{
     self, HOLD_PERIOD, Hold, ItemStatus, KeepList, Outcome, Recovery, Store, Target,
 };
-use deskit_core::{Env, analyze, clean, format, purge, status};
+use deskit_core::{Env, analyze, clean, format, purge, status, uninstall};
 use serde_json::{Value, json};
 
 /// How long a preview stays good. Files change, so a plan is not kept long.
@@ -209,6 +209,40 @@ const TOOLS: &[Tool] = &[
         changes_files: true,
     },
     Tool {
+        name: "apps",
+        title: "Installed apps",
+        description: "The apps installed on this Mac, and for each whether Deskit can remove \
+                      it and why not if it cannot. Read-only. macOS only.",
+        properties: "{}",
+        required: &[],
+        changes_files: false,
+    },
+    Tool {
+        name: "uninstall_preview",
+        title: "Preview uninstalling an app",
+        description: "What removing one app would take: the app itself and the settings, \
+                      data and caches filed under its identifier. Changes nothing. Returns a \
+                      plan_token for `uninstall`. Tell the person that their settings and data \
+                      in that app go too. Items found only by the app's name are listed but \
+                      never removed. macOS only.",
+        properties: r#"{"app":{"type":"string",
+            "description":"The app: its name, its bundle identifier, or its path, as listed by `apps`."}}"#,
+        required: &["app"],
+        changes_files: false,
+    },
+    Tool {
+        name: "uninstall",
+        title: "Uninstall what was previewed",
+        description: "Removes exactly the app and items an uninstall_preview listed. Call it \
+                      only after the person has seen that preview and agreed. The app, its \
+                      settings and its data are held for 7 days and `undo` puts them back; \
+                      caches and logs are deleted.",
+        properties: r#"{"plan_token":{"type":"string",
+            "description":"The plan_token from the uninstall_preview the person agreed to."}}"#,
+        required: &["plan_token"],
+        changes_files: true,
+    },
+    Tool {
         name: "undo",
         title: "Put held items back",
         description: "Puts back what a clean or purge is holding, where it was. Without \
@@ -290,7 +324,7 @@ pub fn definitions() -> Vec<Value> {
                 "annotations": {
                     "readOnlyHint": !tool.changes_files,
                     // Removing is the only thing here that loses anything.
-                    "destructiveHint": matches!(tool.name, "clean" | "purge"),
+                    "destructiveHint": matches!(tool.name, "clean" | "purge" | "uninstall"),
                     "openWorldHint": false,
                 },
             })
@@ -324,6 +358,12 @@ pub fn call(
         "purge" => {
             let targets = plans.redeem(args.text("plan_token")?, "purge")?;
             removed(&targets, &env()?, purge::execute)
+        }
+        "apps" => apps(&env()?),
+        "uninstall_preview" => uninstall_preview(&args, &env()?, plans),
+        "uninstall" => {
+            let targets = plans.redeem(args.text("plan_token")?, "uninstall")?;
+            removed(&targets, &env()?, uninstall::execute)
         }
         "undo" => undo(&args, &env()?),
         "history" => history(&args, &env()?),
@@ -672,6 +712,77 @@ fn removed(targets: &[Target], env: &Env, execute: Execute) -> Result<Value> {
     }))
 }
 
+fn installed(env: &Env) -> Result<Vec<uninstall::App>> {
+    // Without the process list an app in use cannot be told apart.
+    let running = status::running_programs()?;
+    Ok(uninstall::list(env, &running)?)
+}
+
+fn apps(env: &Env) -> Result<Value> {
+    let apps: Vec<Value> = installed(env)?
+        .iter()
+        .map(|app| {
+            json!({
+                "name": app.name,
+                "bundle_id": app.bundle_id,
+                "version": app.version,
+                "path": app.path,
+                "can_be_removed": app.blocked.is_none(),
+                "why_not": app.blocked,
+            })
+        })
+        .collect();
+    Ok(json!({ "apps": apps }))
+}
+
+fn uninstall_preview(args: &Args, env: &Env, plans: &mut Plans) -> Result<Value> {
+    let apps = installed(env)?;
+    let app = uninstall::find(args.text("app")?, &apps)?;
+    let plan = uninstall::plan(&app, &apps, env);
+    let (freed, held) = plan.split(Hold::Costly);
+    let describe = |item: &uninstall::Item| {
+        json!({
+            "path": item.path,
+            "what": item.what,
+            "cost": cost(item.recovery),
+            "can_be_undone": Hold::Costly.holds(item.recovery),
+            "size": format::bytes(item.bytes),
+        })
+    };
+    let by_name = |item: &&uninstall::Item| item.matched == uninstall::Match::Name;
+    let items: Vec<Value> = plan
+        .items
+        .iter()
+        .filter(|i| !by_name(i))
+        .map(describe)
+        .collect();
+    let name_only: Vec<Value> = plan.items.iter().filter(by_name).map(describe).collect();
+
+    let targets = plan.selected_targets();
+    let token = (!targets.is_empty()).then(|| plans.issue("uninstall", targets));
+    Ok(json!({
+        "plan_token": token,
+        "plan_expires_in_seconds": plans.lifetime.as_secs(),
+        "app": { "name": app.name, "bundle_id": app.bundle_id, "version": app.version },
+        "cannot_be_removed_because": app.blocked,
+        "total_bytes": plan.total_bytes,
+        "total": format::bytes(plan.total_bytes),
+        "item_count": plan.item_count,
+        "freed_at_once": format::bytes(freed),
+        "held_for_undo": format::bytes(held),
+        "hold_days": hold_days(),
+        "items": items,
+        "found_by_name_only_not_removed": name_only,
+        "unreadable": plan.unreadable,
+        "next": if token.is_some() {
+            "Show the person this preview and say that the app's settings and data go with \
+             it. If they agree, call `uninstall` with plan_token."
+        } else {
+            "This app cannot be removed by Deskit; cannot_be_removed_because says why."
+        },
+    }))
+}
+
 fn undo(args: &Args, env: &Env) -> Result<Value> {
     let only = args.paths("paths", env)?;
     let store = Store::for_env(env);
@@ -862,7 +973,7 @@ mod tests {
             .filter(|tool| tool["annotations"]["destructiveHint"] == true)
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(removing, ["clean", "purge"]);
+        assert_eq!(removing, ["clean", "purge", "uninstall"]);
         assert!(!exists("release") && !exists("keep_remove"));
     }
 
@@ -979,6 +1090,59 @@ mod tests {
                 .unwrap_err()
                 .contains("nothing to undo")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn uninstall_takes_a_previewed_app_and_undo_returns_it() {
+        let home = Home::new();
+        let bundle = home.path.join("Apps/Chat.app");
+        home.file("Apps/Chat.app/Contents/MacOS/Chat", 30_000);
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.example.chat</string>
+</dict></plist>"#,
+        )
+        .unwrap();
+        let settings = home.file("Library/Preferences/com.example.chat.plist", 10);
+        let by_name = home.file("Library/Application Support/Chat/history", 10);
+        let mut server = home.server();
+
+        let listed = tool(&mut server, "apps", json!({})).unwrap();
+        assert_eq!(listed["apps"][0]["name"], "Chat");
+        assert_eq!(listed["apps"][0]["can_be_removed"], true);
+
+        let preview = tool(&mut server, "uninstall_preview", json!({ "app": "chat" })).unwrap();
+        assert_eq!(preview["item_count"], 2, "{preview:#}");
+        assert_eq!(preview["items"][0]["what"], "The app");
+        assert_eq!(
+            preview["found_by_name_only_not_removed"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(bundle.exists(), "a preview must change nothing");
+        let token = preview["plan_token"].as_str().unwrap();
+
+        let wrong = tool(&mut server, "clean", json!({ "plan_token": token })).unwrap_err();
+        assert!(wrong.contains("only works with uninstall"), "{wrong}");
+        let done = tool(&mut server, "uninstall", json!({ "plan_token": token })).unwrap();
+        assert_eq!(
+            (&done["removed_count"], &done["held_count"]),
+            (&json!(2), &json!(2))
+        );
+        assert!(!bundle.exists() && !settings.exists() && by_name.exists());
+
+        assert_eq!(
+            tool(&mut server, "undo", json!({})).unwrap()["put_back_count"],
+            2
+        );
+        assert!(bundle.join("Contents/Info.plist").exists() && settings.exists());
+        let missing = tool(&mut server, "uninstall_preview", json!({ "app": "nope" }));
+        assert!(missing.unwrap_err().contains("no app named"));
     }
 
     #[test]

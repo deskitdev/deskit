@@ -12,8 +12,11 @@ One page per command, in [`commands/`](commands).
 | [Disk analyzer](commands/analyze.md) | `dkit analyze` | Shows what is using space, folder by folder |
 | [Clean](commands/clean.md) | `dkit clean` | Removes caches, logs and leftovers, with review and undo |
 | [Purge](commands/purge.md) | `dkit purge` | Removes build folders from projects you have not touched lately |
+| [Uninstall](commands/uninstall.md) | `dkit uninstall` | Removes an app together with what it left behind (macOS) |
 | [Keep list](commands/keep.md) | `dkit keep` | Your own list of what must never be removed |
 | [Undo, history and release](commands/undo.md) | `dkit undo`, `dkit history`, `dkit release` | Puts cleaned items back, shows past runs, frees held space |
+
+Run `dkit` with no command in a terminal to choose from a menu: press a number, the first letter, or move and press enter. It only chooses; the command then runs exactly as if you had typed it. Outside a terminal, a bare `dkit` prints the help text and exits with code 2.
 
 ## Guides
 

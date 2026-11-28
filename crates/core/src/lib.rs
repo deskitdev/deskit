@@ -14,6 +14,7 @@ mod fsutil;
 pub mod held;
 pub mod purge;
 pub mod status;
+pub mod uninstall;
 
 pub use env::Env;
 pub use error::{Error, Result};

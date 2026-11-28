@@ -31,9 +31,9 @@ const INVALID_PARAMS: i64 = -32602;
 const INSTRUCTIONS: &str = "\
 Deskit looks at this computer and frees disk space on it. \
 Reading is always safe: status, analyze, the previews, history and the keep list change nothing. \
-Removing takes two steps. First call clean_preview or purge_preview and show the person the \
-total, the largest groups and what each costs to get back. Only after they agree to that \
-preview, call clean or purge with the plan_token it returned. A token covers exactly what the \
+Removing takes two steps. First call clean_preview, purge_preview or uninstall_preview and \
+show the person the total, the largest groups and what each costs to get back. Only after they \
+agree to that preview, call clean, purge or uninstall with the plan_token it returned. A token covers exactly what the \
 preview showed, works once, and expires after ten minutes. \
 To leave something out, add it to the keep list or preview again with it skipped. \
 Items that rebuild themselves are freed at once. Everything else is held for 7 days and undo \
@@ -233,7 +233,9 @@ mod tests {
                 let env = Env::new(&home)
                     .with_var("XDG_CACHE_HOME", home.join(".cache"))
                     .with_var("LOCALAPPDATA", home.join("AppData/Local"))
-                    .with_var("APPDATA", home.join("AppData/Roaming"));
+                    .with_var("APPDATA", home.join("AppData/Roaming"))
+                    // Fake apps only: never the machine's real ones.
+                    .with_var("APPLICATIONS", home.join("Apps"));
                 tools::env_for(env)
             }))
         }

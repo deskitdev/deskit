@@ -20,6 +20,7 @@ What Deskit does today and what comes next. Order may change; there are no dates
 | [Clean](commands/clean.md) | Preview, review list, undo for 7 days |
 | [Keep list](commands/keep.md) | Your own list of what clean and purge must never remove |
 | [Purge](commands/purge.md) | Build folders of idle projects: preview, review list, undo |
+| [Uninstall](commands/uninstall.md) | macOS: an app with what it left behind, found by its identifier; undo |
 | [Undo, history and release](commands/undo.md) | Put back a whole run or chosen items, list runs, free held space |
 | [AI assistants](mcp.md) | An MCP server: an assistant can look, preview, clean and undo, but not release. Also an [agent skill](automation.md#agent-skill) and `llms.txt` |
 
@@ -27,7 +28,7 @@ What Deskit does today and what comes next. Order may change; there are no dates
 
 | Feature | What it will do |
 |---|---|
-| Uninstall | Remove an app together with the files it left behind |
+| Uninstall on Windows and Linux | The same, for the other two systems |
 | Desktop app | A graphical app built on the same engine |
 | Install packages | Homebrew, winget and install scripts; signed builds |
 

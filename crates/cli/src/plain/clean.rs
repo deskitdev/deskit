@@ -488,7 +488,7 @@ pub fn render_rules(rules: &[Rule], style: Style) -> String {
 }
 
 /// Breaks `text` into lines of at most `width` columns, at spaces.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {

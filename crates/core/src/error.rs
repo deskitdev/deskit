@@ -49,6 +49,15 @@ pub enum Error {
     #[error("cannot work out the full path of `{}`; give it without `..`", .0.display())]
     InvalidKeepPath(PathBuf),
 
+    #[error("{0} is only available on macOS so far")]
+    NotSupported(&'static str),
+
+    #[error("no app named `{0}`; `dkit uninstall --list` shows the apps Deskit can see")]
+    NoSuchApp(String),
+
+    #[error("`{0}` matches more than one app; give the full path of one of: {1}")]
+    SeveralApps(String, String),
+
     #[error("scan cancelled")]
     Cancelled,
 

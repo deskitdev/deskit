@@ -2,7 +2,9 @@
 //! from input handling so the layout can be tested without a real terminal.
 
 pub mod analyze;
+pub mod apps;
 pub mod clean;
+pub mod home;
 pub mod status;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

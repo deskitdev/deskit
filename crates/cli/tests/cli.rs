@@ -46,6 +46,9 @@ impl Home {
             .env("APPDATA", self.path.join("AppData/Roaming"))
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CACHE_HOME")
+            // Always a folder of the test's own, so no test can list or
+            // touch the apps really installed on this machine.
+            .env("DESKIT_APPLICATIONS_DIR", self.path.join("Apps"))
             .env("NO_COLOR", "1");
         command
     }
@@ -466,7 +469,16 @@ fn the_agent_skill_and_llms_txt_only_name_things_that_exist() {
 
     let top = home.ok(&["--help"]);
     let commands = [
-        "status", "analyze", "clean", "purge", "undo", "history", "keep", "release", "mcp",
+        "status",
+        "analyze",
+        "clean",
+        "purge",
+        "uninstall",
+        "undo",
+        "history",
+        "keep",
+        "release",
+        "mcp",
     ];
     let mut help = top.clone();
     for command in commands {
@@ -518,4 +530,84 @@ fn the_agent_skill_and_llms_txt_only_name_things_that_exist() {
             "llms.txt links to missing {target}"
         );
     }
+}
+
+#[test]
+fn dkit_on_its_own_prints_help_when_no_one_is_at_a_terminal() {
+    let home = Home::new();
+    let output = home.dkit(&[]);
+    assert_eq!(output.status.code(), Some(2));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("Usage: dkit") && text.contains("clean"),
+        "{text}"
+    );
+    // Never a full-screen view: nothing but plain text came out.
+    assert!(!text.contains('\x1b'));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn uninstall_previews_removes_an_app_with_its_files_and_undoes_it() {
+    let home = Home::new();
+    // Fake apps in a folder of their own: the machine's real apps are never
+    // listed, let alone touched.
+    let apps = home.path.join("Apps");
+    let with_apps = |args: &[&str]| {
+        home.command(args)
+            .env("DESKIT_APPLICATIONS_DIR", &apps)
+            .output()
+            .unwrap()
+    };
+    home.file("Apps/Chat.app/Contents/MacOS/Chat", 40_000);
+    fs::write(
+        apps.join("Chat.app/Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.example.chat</string>
+</dict></plist>"#,
+    )
+    .unwrap();
+    home.file("Library/Preferences/com.example.chat.plist", 10);
+    home.file("Library/Caches/com.example.chat/blob", 10_000);
+    home.file("Library/Preferences/com.example.other.plist", 10);
+    let text = |output: Output| String::from_utf8(output.stdout).unwrap();
+    let json = |output: Output| -> Value { serde_json::from_str(&text(output)).unwrap() };
+
+    let listed = json(with_apps(&["uninstall", "--list", "--json"]));
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed:#}");
+    assert_eq!(listed[0]["bundle_id"], "com.example.chat");
+
+    let preview = json(with_apps(&["uninstall", "chat", "--dry-run", "--json"]));
+    assert_eq!(
+        (&preview["dry_run"], &preview["item_count"]),
+        (&true.into(), &3.into())
+    );
+    assert!(
+        home.exists("Apps/Chat.app"),
+        "a preview must change nothing"
+    );
+    assert!(text(with_apps(&["uninstall", "chat", "--dry-run"])).contains("Uninstall preview"));
+
+    // Not without a go-ahead, and not an app that is not there.
+    let refused = with_apps(&["uninstall", "chat"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--yes"));
+    assert!(!with_apps(&["uninstall", "nope", "--yes"]).status.success());
+    assert!(home.exists("Apps/Chat.app"));
+
+    let done = json(with_apps(&["uninstall", "chat", "--yes", "--json"]));
+    assert_eq!(done["moved_count"], 3, "{done:#}");
+    assert_eq!(
+        (&done["held_count"], &done["freed_count"]),
+        (&2.into(), &1.into())
+    );
+    assert!(!home.exists("Apps/Chat.app"));
+    assert!(!home.exists("Library/Preferences/com.example.chat.plist"));
+    assert!(home.exists("Library/Preferences/com.example.other.plist"));
+
+    let undone = json(with_apps(&["undo", "--json"]));
+    assert_eq!(undone["restored_count"], 2);
+    assert!(home.exists("Apps/Chat.app/Contents/Info.plist"));
+    assert!(home.exists("Library/Preferences/com.example.chat.plist"));
 }

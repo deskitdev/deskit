@@ -1,0 +1,328 @@
+//! The app list and the `dkit uninstall --dry-run` report.
+
+use std::fmt::Write;
+use std::path::Path;
+
+use deskit_core::format;
+use deskit_core::held::{HOLD_PERIOD, Hold};
+use deskit_core::uninstall::{App, Item, Match, Plan};
+
+use super::{Style, columns, dir_mark, plural, squeeze, squeeze_start, tilde};
+
+/// The reason an app is blocked, cut down to fit beside its name.
+fn short_reason(reason: &str) -> &str {
+    if reason.contains("administrator") {
+        "needs an administrator"
+    } else if reason.contains("running") {
+        "running"
+    } else {
+        reason.strip_prefix("is ").unwrap_or(reason)
+    }
+}
+
+pub fn render_apps(apps: &[App], style: Style) -> String {
+    let mut out = String::new();
+    let o = &mut out;
+    let free = apps.iter().filter(|app| app.blocked.is_none()).count();
+    let (title, note) = (
+        "Apps",
+        format!("{} found · {free} can be removed", apps.len()),
+    );
+    let _ = writeln!(
+        o,
+        "\n  {}{}{}\n",
+        style.title(title),
+        style.gap(title, &note),
+        style.dim(&note)
+    );
+    if apps.is_empty() {
+        let _ = writeln!(o, "  {}\n", style.dim("No apps found."));
+        return out;
+    }
+
+    let name_width = apps
+        .iter()
+        .map(|app| columns(&app.name))
+        .max()
+        .unwrap_or(0)
+        .min(28);
+    // Removable first; within each part the order given, which is by name.
+    let (ready, blocked): (Vec<&App>, Vec<&App>) =
+        apps.iter().partition(|app| app.blocked.is_none());
+    for app in ready.iter().chain(&blocked) {
+        let name = squeeze(&app.name, name_width);
+        let pad = " ".repeat(name_width - columns(&name));
+        let version = app.version.as_deref().unwrap_or("");
+        let reason = app.blocked.as_deref().map(short_reason).unwrap_or("");
+        // 2 indent + name + 2 + 10 version + 2 + id + 2 + reason.
+        let room = style
+            .width
+            .saturating_sub(name_width + 16 + columns(reason) + 2);
+        let id = squeeze(&app.bundle_id, room);
+        let id_pad = " ".repeat(room.saturating_sub(columns(&id)));
+        let line = format!(
+            "  {name}{pad}  {:<10}  {}{id_pad}  {}",
+            squeeze(version, 10),
+            style.dim(&id),
+            style.warn(reason)
+        );
+        let _ = writeln!(o, "{}", line.trim_end());
+    }
+    let _ = writeln!(o);
+    let _ = writeln!(
+        o,
+        "  {}  {}",
+        style.bold(&format!("{:<32}", "dkit uninstall <app> --dry-run")),
+        style.dim("see what removing an app would take")
+    );
+    out
+}
+
+pub fn render(plan: &Plan, home: &Path, style: Style) -> String {
+    let mut out = String::new();
+    let o = &mut out;
+    let (title, note) = ("Uninstall preview", "nothing has been removed");
+    let _ = writeln!(
+        o,
+        "\n  {}{}{}\n",
+        style.title(title),
+        style.gap(title, note),
+        style.dim(note)
+    );
+
+    let app = &plan.app;
+    let version = app
+        .version
+        .as_deref()
+        .map(|v| format!(" {v}"))
+        .unwrap_or_default();
+    let _ = writeln!(
+        o,
+        "  {}{}",
+        style.bold(&format!("{}{version}", app.name)),
+        style.dim(&format!(" · {}", app.bundle_id))
+    );
+
+    if let Some(reason) = &app.blocked {
+        let text = format!("Cannot be removed: {} {reason}.", app.name);
+        for line in super::clean::wrap(&text, style.width.saturating_sub(4)) {
+            let _ = writeln!(o, "  {}", style.warn(&line));
+        }
+        let _ = writeln!(o);
+    } else {
+        let _ = writeln!(
+            o,
+            "  {}{}\n",
+            style.bold(&format!("{} can be freed", format::bytes(plan.total_bytes))),
+            style.dim(&format!(" · {}", plural(plan.item_count, "item", "items")))
+        );
+    }
+
+    let (certain, by_name): (Vec<&Item>, Vec<&Item>) = plan
+        .items
+        .iter()
+        .partition(|item| item.matched != Match::Name);
+    for item in &certain {
+        row(o, item, home, style);
+    }
+    if !by_name.is_empty() {
+        let (title, note) = ("Found by name only", "not included: the name is not proof");
+        let _ = writeln!(
+            o,
+            "\n  {}{}{}",
+            style.bold(title),
+            style.gap(title, note),
+            style.dim(note)
+        );
+        for item in &by_name {
+            row(o, item, home, style);
+        }
+    }
+    let _ = writeln!(o);
+
+    if !plan.unreadable.is_empty() {
+        let _ = writeln!(o, "  {}", style.warn("Could not look inside"));
+        for path in &plan.unreadable {
+            let _ = writeln!(
+                o,
+                "  {}",
+                squeeze(&tilde(path, home), style.width.saturating_sub(4))
+            );
+        }
+        let _ = writeln!(o);
+    }
+
+    if app.blocked.is_none() {
+        let held: u64 = plan
+            .items
+            .iter()
+            .filter(|item| item.selected && Hold::Costly.holds(item.recovery))
+            .map(|item| item.bytes)
+            .sum();
+        let days = HOLD_PERIOD.as_secs() / 86_400;
+        let _ = writeln!(
+            o,
+            "  {}",
+            style.dim(&format!(
+                "The app, its settings and its data ({}) would be held {days} days for undo.",
+                format::bytes(held)
+            ))
+        );
+        let _ = writeln!(
+            o,
+            "  {}",
+            style.dim("Caches and logs would be freed at once.")
+        );
+    }
+    out
+}
+
+fn row(o: &mut String, item: &Item, home: &Path, style: Style) {
+    let mut path = tilde(&item.path, home);
+    if item.is_dir {
+        path.push(dir_mark(&path));
+    }
+    // 2 indent + 9 size + 2 + 18 label + 2 = where the path starts.
+    let room = style.width.saturating_sub(33);
+    let _ = writeln!(
+        o,
+        "  {:>9}  {}  {}",
+        format::bytes(item.bytes),
+        style.dim(&format!("{:<18}", item.what)),
+        squeeze_start(&path, room)
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use deskit_core::held::Recovery;
+
+    use super::*;
+
+    const MB: u64 = 1 << 20;
+
+    fn app(name: &str, id: &str, blocked: Option<&str>) -> App {
+        App {
+            name: name.into(),
+            bundle_id: id.into(),
+            version: Some("2.5".into()),
+            path: PathBuf::from(format!("/Applications/{name}.app")),
+            blocked: blocked.map(str::to_string),
+        }
+    }
+
+    fn item(path: &str, what: &'static str, matched: Match, bytes: u64) -> Item {
+        Item {
+            path: PathBuf::from(path),
+            what,
+            matched,
+            recovery: match what {
+                "Caches" => Recovery::Automatic,
+                "The app" => Recovery::Download,
+                _ => Recovery::Never,
+            },
+            bytes,
+            is_dir: !path.ends_with(".plist"),
+            selected: matched != Match::Name,
+        }
+    }
+
+    fn sample(blocked: Option<&str>) -> Plan {
+        let items = vec![
+            item("/Applications/Chat.app", "The app", Match::App, 300 * MB),
+            item(
+                "/home/sam/Library/Caches/com.example.chat",
+                "Caches",
+                Match::Id,
+                90 * MB,
+            ),
+            item(
+                "/home/sam/Library/Preferences/com.example.chat.plist",
+                "Settings",
+                Match::Id,
+                MB,
+            ),
+            item(
+                "/home/sam/Library/Application Support/Chat",
+                "App data",
+                Match::Name,
+                70 * MB,
+            ),
+        ];
+        Plan {
+            app: app("Chat", "com.example.chat", blocked),
+            total_bytes: 391 * MB,
+            item_count: 3,
+            items,
+            unreadable: vec![PathBuf::from("/home/sam/Library/Cookies")],
+        }
+    }
+
+    #[test]
+    fn preview_lists_the_app_then_what_it_left_and_what_is_only_a_name_match() {
+        let text = render(&sample(None), Path::new("/home/sam"), Style::plain());
+        let position = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("missing {needle:?} in:\n{text}"))
+        };
+        assert!(position("nothing has been removed") < position("Chat 2.5 · com.example.chat"));
+        assert!(text.contains("391 MB can be freed · 3 items"));
+        assert!(position("The app") < position("Caches"));
+        assert!(text.contains("/Applications/Chat.app/"));
+        assert!(text.contains("~/Library/Preferences/com.example.chat.plist\n"));
+        assert!(position("Found by name only") > position("Settings"));
+        assert!(position("~/Library/Application Support/Chat/") > position("Found by name only"));
+        assert!(text.contains("Could not look inside\n  ~/Library/Cookies"));
+        assert!(text.contains("(301 MB) would be held 7 days for undo"));
+        assert!(text.contains("Caches and logs would be freed at once."));
+        assert!(text.lines().all(|l| columns(l) <= 80), "{text}");
+        assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
+        assert!(!text.contains('\x1b'));
+    }
+
+    #[test]
+    fn a_blocked_app_says_why_and_promises_nothing() {
+        let plan = sample(Some("is running; quit it first"));
+        let text = render(&plan, Path::new("/home/sam"), Style::plain());
+        let long = sample(Some(
+            "was installed for all users and needs an administrator to remove; Deskit does \
+             not ask for administrator rights",
+        ));
+        let wrapped = render(&long, Path::new("/home/sam"), Style::plain());
+        assert!(wrapped.lines().all(|l| columns(l) <= 80), "{wrapped}");
+        assert!(wrapped.contains("administrator rights."));
+        assert!(text.contains("Cannot be removed: Chat is running; quit it first."));
+        assert!(!text.contains("can be freed") && !text.contains("would be held"));
+        assert!(text.contains("The app"));
+    }
+
+    #[test]
+    fn app_list_puts_removable_apps_first_and_says_why_others_are_not() {
+        let apps = [
+            app("Safari", "com.apple.Safari", Some("is part of macOS")),
+            app("Chat", "com.example.chat", None),
+            app(
+                "Shared Tool With A Very Long Name Indeed",
+                "com.example.a-very-long-identifier.that-goes-on.and-on.tool",
+                Some("was installed for all users and needs an administrator to remove"),
+            ),
+            app(
+                "Player",
+                "org.sample.player",
+                Some("is running; quit it first"),
+            ),
+        ];
+        let style = Style::plain();
+        let text = render_apps(&apps, style);
+        assert!(text.contains("4 found · 1 can be removed"));
+        assert!(text.find("Chat").unwrap() < text.find("Safari").unwrap());
+        assert!(text.contains("part of macOS"));
+        assert!(text.contains("needs an administrator") && text.contains("running"));
+        assert!(text.contains("dkit uninstall <app> --dry-run"));
+        assert!(text.lines().all(|l| columns(l) <= style.width), "{text}");
+        assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
+        assert!(render_apps(&[], style).contains("No apps found."));
+    }
+}

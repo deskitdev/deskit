@@ -13,7 +13,7 @@ use anyhow::Result;
 use deskit_core::clean::{self, Category, Group, Item, Options, Plan, Rule};
 use deskit_core::held::{HOLD_PERIOD, Hold, Recovery, Target};
 use deskit_core::status::Disk;
-use deskit_core::{Env, format, purge};
+use deskit_core::{Env, format, purge, uninstall};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -97,6 +97,60 @@ impl Review {
             verb: "Clean",
             notes: Vec::new(),
         }
+    }
+
+    /// A review of one app: the app itself, then what it left behind,
+    /// grouped by what it is. Items found by name alone are not offered.
+    pub fn for_uninstall(found: &uninstall::Plan, home: PathBuf, disk: Option<Disk>) -> Self {
+        let mut groups: Vec<Group> = Vec::new();
+        let mut checked: Vec<Vec<bool>> = Vec::new();
+        let certain = found
+            .items
+            .iter()
+            .filter(|item| item.matched != uninstall::Match::Name);
+        for item in certain {
+            let at = match groups.iter().position(|group| group.name == item.what) {
+                Some(at) => at,
+                None => {
+                    groups.push(Group {
+                        // The app's identifier, which the removal checks
+                        // every item against.
+                        rule_id: found.app.bundle_id.clone(),
+                        name: item.what.to_string(),
+                        description: String::new(),
+                        category: Category::Caches,
+                        recovery: item.recovery,
+                        selected: item.selected,
+                        bytes: 0,
+                        file_count: 0,
+                        items: Vec::new(),
+                        unreadable: Vec::new(),
+                    });
+                    checked.push(Vec::new());
+                    groups.len() - 1
+                }
+            };
+            groups[at].bytes += item.bytes;
+            groups[at].items.push(Item {
+                path: item.path.clone(),
+                bytes: item.bytes,
+                is_dir: item.is_dir,
+                file_count: 0,
+            });
+            checked[at].push(item.selected);
+        }
+        let plan = Plan {
+            total_bytes: found.total_bytes,
+            item_count: found.item_count,
+            groups,
+            skipped: Vec::new(),
+        };
+        let mut review = Self::new(plan, home, disk);
+        // The app leads, as in the preview, rather than the largest group.
+        review.order = (0..review.plan.groups.len()).collect();
+        review.checked = checked;
+        review.verb = "Uninstall";
+        review
     }
 
     /// A review of build folders, one group per kind. Folders of projects
@@ -339,6 +393,15 @@ pub fn run(
         })?;
         Ok(Review::new(plan, home, disk))
     })
+}
+
+/// The same review, over one app and what it left behind.
+pub fn run_uninstall(
+    plan: uninstall::Plan,
+    home: PathBuf,
+    disk: Option<Disk>,
+) -> Result<Option<Choice>> {
+    review_after(move |_| Ok(Review::for_uninstall(&plan, home, disk)))
 }
 
 /// The same review, over the build folders `dkit purge` finds.
@@ -918,6 +981,100 @@ mod tests {
             unreadable: Vec::new(),
         };
         Review::for_purge(&plan, PathBuf::from("/home/sam"), None)
+    }
+
+    #[test]
+    fn uninstall_review_leads_with_the_app_and_carries_its_identifier() {
+        use deskit_core::uninstall::{App, Item as Found, Match};
+        let found = |path: &str, what: &'static str, matched, recovery, bytes| Found {
+            path: PathBuf::from(path),
+            what,
+            matched,
+            recovery,
+            bytes,
+            is_dir: true,
+            selected: matched != Match::Name,
+        };
+        let plan = uninstall::Plan {
+            app: App {
+                name: "Chat".into(),
+                bundle_id: "com.example.chat".into(),
+                version: None,
+                path: PathBuf::from("/Applications/Chat.app"),
+                blocked: None,
+            },
+            total_bytes: 7 * GB,
+            item_count: 4,
+            items: vec![
+                found(
+                    "/Applications/Chat.app",
+                    "The app",
+                    Match::App,
+                    Recovery::Download,
+                    GB,
+                ),
+                found(
+                    "/home/sam/Library/Caches/com.example.chat",
+                    "Caches",
+                    Match::Id,
+                    Recovery::Automatic,
+                    4 * GB,
+                ),
+                found(
+                    "/home/sam/Library/Containers/com.example.chat",
+                    "App data",
+                    Match::Id,
+                    Recovery::Never,
+                    GB,
+                ),
+                found(
+                    "/home/sam/Library/Application Support/com.example.chat",
+                    "App data",
+                    Match::Id,
+                    Recovery::Never,
+                    GB,
+                ),
+                found(
+                    "/home/sam/Library/Application Support/Chat",
+                    "App data",
+                    Match::Name,
+                    Recovery::Never,
+                    9 * GB,
+                ),
+            ],
+            unreadable: Vec::new(),
+        };
+        let mut r = Review::for_uninstall(&plan, PathBuf::from("/home/sam"), None);
+        assert_eq!((r.selected_bytes(), r.selected_count()), (7 * GB, 4));
+        let text = screen(&mut r);
+        assert!(text.contains(" Uninstall  7.0 GB ticked"), "{text}");
+        assert!(text.find("The app").unwrap() < text.find("Caches").unwrap());
+        assert!(text.contains("App data") && text.contains("2 items"));
+        assert!(text.contains("enter uninstall"));
+
+        press(&mut r, KeyCode::Enter);
+        let text = screen(&mut r);
+        assert!(text.contains("Uninstall 4 items · 7.0 GB?"), "{text}");
+        assert!(text.contains("4.0 GB rebuilds itself"));
+        assert!(text.contains("3.0 GB is moved aside, not deleted"));
+        assert!(text.contains("cannot be rebuilt once the space is freed"));
+        let choice = press(&mut r, KeyCode::Enter).unwrap().unwrap();
+        // The app first; the name-only match is not there at all.
+        assert_eq!(choice.targets.len(), 4);
+        assert!(choice.targets[0].path.ends_with("Chat.app"));
+        assert!(
+            choice
+                .targets
+                .iter()
+                .all(|t| t.rule_id == "com.example.chat")
+        );
+        assert!(
+            !choice
+                .targets
+                .iter()
+                .any(|t| t.path.ends_with("Application Support/Chat"))
+        );
+        assert_eq!(choice.targets[1].recovery, Recovery::Automatic);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Undo, history and release
 
-[`dkit clean`](clean.md) and [`dkit purge`](purge.md) do not delete things where they stand. Every item is first moved into Deskit's own holding folder. From there it is either freed at once or held for a while, and what is held can be put back.
+[`dkit clean`](clean.md), [`dkit purge`](purge.md) and [`dkit uninstall`](uninstall.md) do not delete things where they stand. Every item is first moved into Deskit's own holding folder. From there it is either freed at once or held for a while, and what is held can be put back.
 
 ```sh
 dkit undo       # put back what the last clean or purge is holding

@@ -30,11 +30,12 @@ The examples below assume `dkit` is on your `PATH`.
 | [`dkit analyze <folder>`](docs/commands/analyze.md) | What is using disk space, folder by folder |
 | [`dkit clean`](docs/commands/clean.md) | Removes app caches, logs and leftovers |
 | [`dkit purge <folder>`](docs/commands/purge.md) | Removes build folders (`node_modules`, `target`, `.venv`, ...) from projects you have not touched lately |
+| [`dkit uninstall`](docs/commands/uninstall.md) | Removes an app together with what it left behind (macOS) |
 | [`dkit undo`, `history`, `release`](docs/commands/undo.md) | Puts removed items back, lists past runs, frees held space |
 | [`dkit keep`](docs/commands/keep.md) | Your own list of what must never be removed |
 | [`dkit mcp`](docs/mcp.md) | Runs as a server for AI assistants |
 
-In a terminal, `status`, `analyze`, `clean` and `purge` open an interactive view. When the output is piped, or with `--plain` or `--json`, they print once and exit.
+Run `dkit` on its own to get a menu of these. In a terminal, `status`, `analyze`, `clean`, `purge` and `uninstall` open an interactive view. When the output is piped, or with `--plain` or `--json`, they print once and exit.
 
 ## Freeing space
 
@@ -67,6 +68,7 @@ Rules that cost something to get back are off by default. `dkit clean --rules` a
 These limits are in the code and no rule can lift them:
 
 - **Clean** only reaches your home folder and your temp folder. Documents, Desktop, Downloads, Pictures, keys and credentials, app settings and app data are protected, along with any folder that contains them. See [`guard.rs`](crates/core/src/clean/guard.rs).
+- **Uninstall** only takes an app bundle from an applications folder, and entries in your Library whose name carries that app's identifier. It never asks for administrator rights. See [`uninstall/`](crates/core/src/uninstall).
 - **Purge** only takes a folder with a known name that still has proof a tool made it, such as `node_modules` next to a `package.json`. See [`purge/`](crates/core/src/purge).
 - Symbolic links are never followed or removed.
 - Every item is checked again at the moment it is moved, in case anything changed since the preview.

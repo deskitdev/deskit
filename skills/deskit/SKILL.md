@@ -1,6 +1,6 @@
 ---
 name: deskit
-description: Use the Deskit command-line tool (`dkit`) to see what is using a computer's disk, free space safely, clean build folders out of old projects, check why a machine is slow, and undo a cleanup. Use it when someone says their disk is full, asks what is taking up space, wants caches or node_modules cleared, asks what a past cleanup removed, or wants a folder protected from cleaning. Works on macOS, Windows and Linux. Read this before running any `dkit` command that removes files.
+description: Use the Deskit command-line tool (`dkit`) to see what is using a computer's disk, free space safely, clean build folders out of old projects, uninstall an app with its leftovers, check why a machine is slow, and undo a cleanup. Use it when someone says their disk is full, asks what is taking up space, wants caches or node_modules cleared, asks what a past cleanup removed, or wants a folder protected from cleaning. Works on macOS, Windows and Linux. Read this before running any `dkit` command that removes files.
 ---
 
 # Deskit
@@ -39,6 +39,8 @@ Safe to run without asking. Add `--json` to any of them and read the fields rath
 | What is using the disk | `dkit analyze <folder> --json`, then again on a large entry |
 | What a clean would remove | `dkit clean --dry-run --json` |
 | What a purge would remove | `dkit purge <folder> --dry-run --json` |
+| Which apps are installed | `dkit uninstall --list --json` (macOS) |
+| What removing an app would take | `dkit uninstall <app> --dry-run --json` (macOS) |
 | Why the machine is slow | `dkit status --json` |
 | What past cleanups removed | `dkit history --json`, then `dkit history <run-id> --json` |
 | What is protected | `dkit keep --json` |
@@ -73,6 +75,19 @@ dkit purge <folder> --yes --json
 - Say which projects are affected. After a purge they must install or build again before working on those projects.
 - To purge only some projects, pass those project folders as the paths.
 
+**Uninstall** removes one app with the settings, data and caches filed under its identifier. macOS only.
+
+```sh
+dkit uninstall --list --json
+dkit uninstall <app> --dry-run --json
+dkit uninstall <app> --yes --json
+```
+
+- Name the app as the list shows it, or by its `bundle_id` if two apps share a name.
+- Say plainly that the person's settings and data in that app go with it. They are held for 7 days, so `dkit undo` brings the app and its data back together.
+- An app with `blocked` set cannot be removed: it is part of macOS, it is running, or it needs an administrator. Report the reason. Do not quit the app for them, and never reach for `sudo` or `rm`.
+- Items with `"matched": "name"` are only shown. Do not remove them yourself; tell the person where they are.
+
 Offer cheap things first: what rebuilds itself, then what must be downloaded again, and last anything the person might miss. Point out items they would care about even when `dkit` calls them safe, such as a project they mentioned earlier in the conversation.
 
 ## What happens to removed files
@@ -105,7 +120,7 @@ Nothing on the keep list, or inside a folder on it, is ever cleaned or purged. U
 
 Give them the command and stop:
 
-- `dkit clean` and `dkit purge` without `--yes`: a list to tick through by hand.
+- `dkit clean`, `dkit purge` and `dkit uninstall` without `--yes`: a list to tick through by hand.
 - `dkit release`: delete held items for good.
 - `dkit keep remove <path>`: remove a protection.
 
