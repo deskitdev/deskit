@@ -26,6 +26,7 @@ The examples below assume `dkit` is on your `PATH`.
 
 | Command | What it does |
 |---|---|
+| `dkit` | Opens a menu of the commands below |
 | [`dkit status`](docs/commands/status.md) | Live view of CPU, memory, disks, network and processes |
 | [`dkit analyze <folder>`](docs/commands/analyze.md) | What is using disk space, folder by folder |
 | [`dkit clean`](docs/commands/clean.md) | Removes app caches, logs and leftovers |
@@ -35,7 +36,7 @@ The examples below assume `dkit` is on your `PATH`.
 | [`dkit keep`](docs/commands/keep.md) | Your own list of what must never be removed |
 | [`dkit mcp`](docs/mcp.md) | Runs as a server for AI assistants |
 
-Run `dkit` on its own to get a menu of these. In a terminal, `status`, `analyze`, `clean`, `purge` and `uninstall` open an interactive view. When the output is piped, or with `--plain` or `--json`, they print once and exit.
+In a terminal, `status`, `analyze`, `clean`, `purge` and `uninstall` open an interactive view. When the output is piped, or with `--plain` or `--json`, they print once and exit.
 
 ## Freeing space
 

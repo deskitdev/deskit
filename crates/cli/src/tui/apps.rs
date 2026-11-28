@@ -181,7 +181,7 @@ pub fn draw(frame: &mut Frame, picker: &mut Picker) {
     let keys = hints(&[
         ("↑↓", "move"),
         ("enter", "see what would be removed"),
-        ("esc", "quit"),
+        ("esc", super::leave()),
     ]);
     frame.render_widget(Paragraph::new(keys), footer);
 }

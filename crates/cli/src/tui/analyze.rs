@@ -408,7 +408,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("←", "back"),
             ("f", toggle),
             ("r", "rescan"),
-            ("q", "quit"),
+            ("q", super::leave()),
         ])
     };
     frame.render_widget(Paragraph::new(line), area);

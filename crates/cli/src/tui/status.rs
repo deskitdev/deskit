@@ -143,7 +143,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_processes(frame, processes, app);
     frame.render_widget(
         Paragraph::new(hints(&[
-            ("q", "quit"),
+            ("q", super::leave()),
             ("c", "sort by CPU"),
             ("m", "sort by memory"),
         ])),

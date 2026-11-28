@@ -218,6 +218,10 @@ fn main() -> ExitCode {
     let json = cli.json;
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(err) if err.is::<Cancelled>() => {
+            println!("{err}");
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             if json {
                 eprintln!("{}", serde_json::json!({ "error": format!("{err:#}") }));
@@ -228,6 +232,19 @@ fn main() -> ExitCode {
         }
     }
 }
+
+/// The person left a review without confirming. Not a failure: typed as a
+/// command it ends the program quietly, and from the menu it leads back there.
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Nothing was changed.")
+    }
+}
+
+impl std::error::Error for Cancelled {}
 
 /// What kind of output the caller asked for.
 #[derive(Clone, Copy)]
@@ -244,13 +261,13 @@ fn run(cli: Cli) -> Result<()> {
         json: cli.json,
         interactive: !cli.json && !cli.plain && std::io::stdout().is_terminal(),
     };
-    let command = match cli.command {
-        Some(command) => command,
-        None => match choose_from_menu(mode)? {
-            Some(command) => command,
-            None => return Ok(()),
-        },
-    };
+    match cli.command {
+        Some(command) => run_command(mode, command),
+        None => run_menu(mode),
+    }
+}
+
+fn run_command(mode: Mode, command: Command) -> Result<()> {
     match command {
         Command::Status { .. } if mode.interactive => tui::status::run(),
         Command::Status { top } => {
@@ -327,10 +344,7 @@ fn run_uninstall(mode: Mode, args: UninstallArgs) -> Result<()> {
         // No app named: a person chooses one; anything else gets the list.
         None if !args.list && mode.interactive => match tui::apps::run(apps.clone())? {
             Some(app) => app,
-            None => {
-                println!("Nothing was changed.");
-                return Ok(());
-            }
+            None => return Err(Cancelled.into()),
         },
         _ => {
             return emit(mode, &apps, || {
@@ -369,10 +383,7 @@ fn run_uninstall(mode: Mode, args: UninstallArgs) -> Result<()> {
         let disk = status::disk_for(env.home()).ok().flatten();
         match tui::clean::run_uninstall(plan, env.home().to_path_buf(), disk)? {
             Some(choice) => (choice.targets, choice.hold),
-            None => {
-                println!("Nothing was changed.");
-                return Ok(());
-            }
+            None => return Err(Cancelled.into()),
         }
     } else {
         anyhow::bail!(
@@ -457,20 +468,44 @@ fn run_keep(mode: Mode, action: Option<KeepAction>) -> Result<()> {
 /// `dkit` with no command: a menu for a person at a terminal. Anything else
 /// gets the help text and a failing exit code, since a script that runs a
 /// bare `dkit` has made a mistake and should not be left waiting on a menu.
-fn choose_from_menu(mode: Mode) -> Result<Option<Command>> {
+///
+/// Whatever is chosen leads back to the menu when it ends, until the person
+/// quits from the menu itself.
+fn run_menu(mode: Mode) -> Result<()> {
     use clap::CommandFactory;
     if !mode.interactive {
         Cli::command().print_help()?;
         std::process::exit(2);
     }
     let env = Env::from_system()?;
-    let disk = status::disk_for(env.home()).ok().flatten();
     let here = std::env::current_dir()?;
-    let Some(word) = tui::home::run(env.home().to_path_buf(), here, disk)? else {
-        return Ok(None);
-    };
-    // Parsed like typed input, so the menu and the command line cannot drift.
-    Ok(Cli::parse_from(["dkit", word]).command)
+    tui::opened_from_menu();
+    let mut last = None;
+    loop {
+        // Read again each time round: a clean changes the free space.
+        let disk = status::disk_for(env.home()).ok().flatten();
+        let Some(word) = tui::home::run(env.home().to_path_buf(), here.clone(), disk, last)? else {
+            return Ok(());
+        };
+        last = Some(word);
+        // Parsed like typed input, so the menu and the command line cannot drift.
+        let Some(command) = Cli::parse_from(["dkit", word]).command else {
+            continue;
+        };
+        // A full-screen view leaves nothing behind to read, so the menu can
+        // follow at once. Anything printed has to be read first.
+        let report = !matches!(command, Command::Status { .. } | Command::Analyze { .. });
+        match run_command(mode, command) {
+            Ok(()) if !report => continue,
+            Ok(()) => {}
+            Err(err) if err.is::<Cancelled>() => continue,
+            // A command that fails should not take the menu down with it.
+            Err(err) => eprintln!("error: {err:#}"),
+        }
+        if !tui::back_to_menu()? {
+            return Ok(());
+        }
+    }
 }
 
 /// Prints `value` as JSON, or the text from `render`.
@@ -553,10 +588,7 @@ fn run_clean(mode: Mode, args: CleanArgs) -> Result<()> {
     } else if mode.interactive {
         match tui::clean::run(rules.clone(), env.clone(), options, disk())? {
             Some(choice) => (choice.targets, choice.hold),
-            None => {
-                println!("Nothing was changed.");
-                return Ok(());
-            }
+            None => return Err(Cancelled.into()),
         }
     } else {
         anyhow::bail!(
@@ -698,10 +730,7 @@ fn run_purge(mode: Mode, args: PurgeArgs) -> Result<()> {
     } else if mode.interactive {
         match tui::clean::run_purge(roots, env.clone(), options, disk())? {
             Some(choice) => (choice.targets, choice.hold),
-            None => {
-                println!("Nothing was changed.");
-                return Ok(());
-            }
+            None => return Err(Cancelled.into()),
         }
     } else {
         anyhow::bail!(

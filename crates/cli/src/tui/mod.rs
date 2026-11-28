@@ -7,7 +7,10 @@ pub mod clean;
 pub mod home;
 pub mod status;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::terminal;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType};
@@ -69,6 +72,53 @@ pub fn hints(pairs: &[(&str, &str)]) -> Line<'static> {
     Line::from(spans)
 }
 
+/// Set once the home menu has been shown. From then on leaving a screen
+/// leads back to the menu rather than out of `dkit`, and the key hints say so.
+static FROM_MENU: AtomicBool = AtomicBool::new(false);
+
+pub fn opened_from_menu() {
+    FROM_MENU.store(true, Ordering::Relaxed);
+}
+
+/// What the key that leaves a screen is called in its hints.
+pub fn leave() -> &'static str {
+    leave_word(FROM_MENU.load(Ordering::Relaxed))
+}
+
+fn leave_word(from_menu: bool) -> &'static str {
+    if from_menu { "back" } else { "quit" }
+}
+
+/// Waits under a command's printed report, so it can be read before the menu
+/// covers it. True to go back to the menu, false (ctrl-c) to leave `dkit`.
+pub fn back_to_menu() -> anyhow::Result<bool> {
+    println!("\n  q  back to the menu");
+    terminal::enable_raw_mode()?;
+    let back = wait_for_choice();
+    terminal::disable_raw_mode()?;
+    back
+}
+
+fn wait_for_choice() -> anyhow::Result<bool> {
+    loop {
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            if is_ctrl_c(&key) {
+                return Ok(false);
+            }
+            // The same keys that leave a screen. Quitting is done from the
+            // menu, as everywhere else once the menu has been shown.
+            if matches!(
+                key.code,
+                KeyCode::Char('q' | ' ') | KeyCode::Enter | KeyCode::Esc | KeyCode::Backspace
+            ) {
+                return Ok(true);
+            }
+        }
+    }
+}
+
 pub fn is_ctrl_c(key: &KeyEvent) -> bool {
     key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
 }
@@ -87,4 +137,17 @@ pub fn render_to_string(width: u16, height: u16, draw: impl FnOnce(&mut ratatui:
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_leaving_key_is_named_for_where_it_leads() {
+        assert_eq!(leave_word(false), "quit");
+        assert_eq!(leave_word(true), "back");
+        // Nothing in the tests shows the menu, so screens drawn here say quit.
+        assert_eq!(leave(), "quit");
+    }
 }

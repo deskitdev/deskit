@@ -603,7 +603,7 @@ pub fn draw(frame: &mut Frame, review: &mut Review) {
             ("→ ←", "open / close"),
             ("a n", "all / none"),
             ("enter", verb.as_str()),
-            ("q", "quit"),
+            ("q", super::leave()),
         ])
     };
     frame.render_widget(Paragraph::new(foot), footer);

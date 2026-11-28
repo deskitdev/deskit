@@ -84,9 +84,12 @@ pub struct Menu {
 }
 
 impl Menu {
-    pub fn new(home: PathBuf, here: PathBuf, disk: Option<Disk>) -> Self {
+    /// `last` is the command run from the menu before, so that coming back
+    /// lands on the same line.
+    pub fn new(home: PathBuf, here: PathBuf, disk: Option<Disk>, last: Option<&str>) -> Self {
+        let at = last.and_then(|word| ENTRIES.iter().position(|entry| entry.command == word));
         let mut list = ListState::default();
-        list.select(Some(0));
+        list.select(Some(at.unwrap_or(0)));
         Self {
             list,
             home,
@@ -134,9 +137,14 @@ impl Menu {
 }
 
 /// Shows the menu. Returns the chosen command, or `None` if the user left.
-pub fn run(home: PathBuf, here: PathBuf, disk: Option<Disk>) -> Result<Option<&'static str>> {
+pub fn run(
+    home: PathBuf,
+    here: PathBuf,
+    disk: Option<Disk>,
+    last: Option<&str>,
+) -> Result<Option<&'static str>> {
     let mut terminal = ratatui::init();
-    let result = session(&mut terminal, Menu::new(home, here, disk));
+    let result = session(&mut terminal, Menu::new(home, here, disk, last));
     ratatui::restore();
     result
 }
@@ -250,6 +258,7 @@ mod tests {
             PathBuf::from("/home/sam"),
             PathBuf::from("/home/sam/code"),
             Some(disk),
+            None,
         )
     }
 
@@ -299,6 +308,18 @@ mod tests {
         for other in ['0', '7', '9', 'x', 'C'] {
             assert!(press(&mut m, KeyCode::Char(other)).is_none(), "{other}");
         }
+    }
+
+    #[test]
+    fn coming_back_lands_on_the_command_just_used() {
+        let at = |last| {
+            let mut m = Menu::new(PathBuf::from("/h"), PathBuf::from("/h"), None, last);
+            press(&mut m, KeyCode::Enter)
+        };
+        assert_eq!(at(Some("analyze")), Some(Some("analyze")));
+        assert_eq!(at(Some("history")), Some(Some("history")));
+        assert_eq!(at(Some("no-such-command")), Some(Some("clean")));
+        assert_eq!(at(None), Some(Some("clean")));
     }
 
     #[test]
