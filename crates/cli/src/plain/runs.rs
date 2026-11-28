@@ -510,7 +510,7 @@ mod tests {
 
     use super::*;
 
-    const GB: u64 = 1 << 30;
+    const GB: u64 = deskit_core::format::BASE.pow(3);
 
     fn run(id: &str, created: u64, state: RunState, status: ItemStatus) -> Manifest {
         let item = |index, rule: &str, bytes, status: &ItemStatus| HeldItem {

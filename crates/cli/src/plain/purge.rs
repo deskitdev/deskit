@@ -289,8 +289,8 @@ mod tests {
 
     use super::*;
 
-    const GB: u64 = 1 << 30;
-    const MB: u64 = 1 << 20;
+    const GB: u64 = deskit_core::format::BASE.pow(3);
+    const MB: u64 = deskit_core::format::BASE.pow(2);
 
     fn found(project: &str, kind: &'static Kind, bytes: u64, idle: Option<u64>) -> Found {
         let project = PathBuf::from(format!("/home/sam/code/{project}"));

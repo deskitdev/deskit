@@ -540,8 +540,8 @@ mod tests {
         }
     }
 
-    const GB: u64 = 1 << 30;
-    const MB: u64 = 1 << 20;
+    const GB: u64 = deskit_core::format::BASE.pow(3);
+    const MB: u64 = deskit_core::format::BASE.pow(2);
 
     fn sample() -> Plan {
         let mut trash = group("trash", "Trash", Recovery::Never, false, &[]);

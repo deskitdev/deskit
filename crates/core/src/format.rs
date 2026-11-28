@@ -2,16 +2,26 @@
 
 const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
 
-/// Formats a byte count using binary multiples (1 KB = 1024 B), matching what
-/// Windows Explorer and most Linux tools show.
+/// How many bytes make a KB on this system, and so on up. People check these
+/// numbers against what their system shows, and systems disagree: Windows
+/// Explorer counts in 1024s, while Finder and the Linux desktops count in
+/// 1000s. Tests build sizes from this so they read the same everywhere.
+pub const BASE: u64 = if cfg!(windows) { 1024 } else { 1000 };
+
+/// Formats a byte count the way this system's own file manager does.
 pub fn bytes(n: u64) -> String {
-    if n < 1024 {
+    bytes_in(n, BASE)
+}
+
+fn bytes_in(n: u64, base: u64) -> String {
+    if n < base {
         return format!("{n} B");
     }
+    let step = base as f64;
     let mut value = n as f64;
     let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
+    while value >= step && unit < UNITS.len() - 1 {
+        value /= step;
         unit += 1;
     }
     if value >= 100.0 {
@@ -39,12 +49,28 @@ mod tests {
 
     #[test]
     fn formats_bytes() {
-        assert_eq!(bytes(0), "0 B");
-        assert_eq!(bytes(1023), "1023 B");
-        assert_eq!(bytes(1024), "1.0 KB");
-        assert_eq!(bytes(1536), "1.5 KB");
-        assert_eq!(bytes(150 * 1024 * 1024), "150 MB");
-        assert_eq!(bytes(u64::MAX), "16384 PB");
+        assert_eq!(bytes_in(0, 1024), "0 B");
+        assert_eq!(bytes_in(1023, 1024), "1023 B");
+        assert_eq!(bytes_in(1024, 1024), "1.0 KB");
+        assert_eq!(bytes_in(1536, 1024), "1.5 KB");
+        assert_eq!(bytes_in(150 * 1024 * 1024, 1024), "150 MB");
+        assert_eq!(bytes_in(u64::MAX, 1024), "16384 PB");
+
+        assert_eq!(bytes_in(999, 1000), "999 B");
+        assert_eq!(bytes_in(1000, 1000), "1.0 KB");
+        assert_eq!(bytes_in(1500, 1000), "1.5 KB");
+        assert_eq!(bytes_in(150_000_000, 1000), "150 MB");
+        assert_eq!(bytes_in(u64::MAX, 1000), "18447 PB");
+    }
+
+    #[test]
+    fn counts_the_way_the_system_does() {
+        // The same disk reads 392 GB in Explorer and 421 GB in Finder.
+        let free = 421_200_000_000;
+        assert_eq!(bytes_in(free, 1024), "392 GB");
+        assert_eq!(bytes_in(free, 1000), "421 GB");
+        assert_eq!(bytes(BASE.pow(3)), "1.0 GB");
+        assert_eq!(BASE, if cfg!(windows) { 1024 } else { 1000 });
     }
 
     #[test]

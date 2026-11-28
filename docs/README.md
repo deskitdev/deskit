@@ -18,6 +18,8 @@ One page per command, in [`commands/`](commands).
 
 Run `dkit` with no command in a terminal to choose from a menu: press a number, the first letter, or move and press enter. It only chooses; the command then runs exactly as if you had typed it. When the command ends you are back at the menu, after a key press if it printed something to read. Press `q` in the menu to leave. Outside a terminal, a bare `dkit` prints the help text and exits with code 2.
 
+Sizes are counted the way your system counts them, so they match its file manager: 1 GB is 1000 MB on macOS and Linux, and 1024 MB on Windows. With `--json`, sizes are always plain bytes.
+
 ## Guides
 
 - [AI assistants (MCP)](mcp.md): let an assistant look, preview, clean and undo for you

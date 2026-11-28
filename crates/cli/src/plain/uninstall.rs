@@ -201,7 +201,7 @@ mod tests {
 
     use super::*;
 
-    const MB: u64 = 1 << 20;
+    const MB: u64 = deskit_core::format::BASE.pow(2);
 
     fn app(name: &str, id: &str, blocked: Option<&str>) -> App {
         App {

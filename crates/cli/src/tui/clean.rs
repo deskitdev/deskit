@@ -747,7 +747,7 @@ mod tests {
     use super::*;
     use crate::tui::render_to_string;
 
-    const GB: u64 = 1 << 30;
+    const GB: u64 = deskit_core::format::BASE.pow(3);
 
     fn group(id: &str, name: &str, recovery: Recovery, selected: bool, sizes: &[u64]) -> Group {
         Group {
