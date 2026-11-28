@@ -18,7 +18,7 @@ pub use self::execute::execute;
 use self::guard::Guard;
 use self::pattern::Pattern;
 pub use self::rules::{Category, Rule};
-use crate::env::Env;
+use crate::env::{Env, real_path};
 use crate::fsutil::measure;
 use crate::held::Recovery;
 use crate::{Error, Result};
@@ -169,7 +169,7 @@ pub fn plan_with_progress(
                 // above it is a link pointing somewhere else.
                 let real = candidate
                     .parent()
-                    .and_then(|parent| parent.canonicalize().ok())
+                    .and_then(|parent| real_path(parent).ok())
                     .zip(candidate.file_name())
                     .map(|(parent, name)| parent.join(name));
                 let Some(real) = real else {
@@ -244,7 +244,7 @@ mod tests {
     impl Home {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().canonicalize().unwrap();
+            let path = real_path(dir.path()).unwrap();
             Self { _dir: dir, path }
         }
 
@@ -373,7 +373,7 @@ mod tests {
                         .strip_prefix(&home.path)
                         .unwrap()
                         .to_string_lossy()
-                        .into_owned(),
+                        .replace('\\', "/"),
                     s.reason.as_str(),
                 )
             })
@@ -659,7 +659,7 @@ mod tests {
                     .strip_prefix(&home.path)
                     .unwrap()
                     .to_string_lossy()
-                    .into_owned()
+                    .replace('\\', "/")
             })
             .collect();
         assert_eq!(found, ["Library/Application Support/Quiet/Cache"]);

@@ -22,7 +22,7 @@ use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 use ratatui::{DefaultTerminal, Frame};
 
 use super::{ACCENT, DIM, dim, hints, is_ctrl_c, panel};
-use crate::plain::{idle_text, squeeze, tilde};
+use crate::plain::{dir_mark, idle_text, squeeze, tilde};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -378,12 +378,11 @@ fn session(
     };
     loop {
         terminal.draw(|frame| draw(frame, &mut review))?;
-        if let Event::Key(key) = event::read()? {
-            if key.kind == KeyEventKind::Press {
-                if let Some(result) = review.on_key(key) {
-                    return Ok(result);
-                }
-            }
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+            && let Some(result) = review.on_key(key)
+        {
+            return Ok(result);
         }
     }
 }
@@ -418,12 +417,12 @@ fn scan(
         }
         let name = current.lock().map(|n| n.clone()).unwrap_or_default();
         terminal.draw(|frame| draw_scanning(frame, &name, started.elapsed()))?;
-        if event::poll(Duration::from_millis(80))? {
-            if let Event::Key(key) = event::read()? {
-                let quit = matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) || is_ctrl_c(&key);
-                if key.kind == KeyEventKind::Press && quit {
-                    return Ok(None);
-                }
+        if event::poll(Duration::from_millis(80))?
+            && let Event::Key(key) = event::read()?
+        {
+            let quit = matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) || is_ctrl_c(&key);
+            if key.kind == KeyEventKind::Press && quit {
+                return Ok(None);
             }
         }
     }
@@ -589,7 +588,7 @@ fn row_line(review: &Review, row: Row, name_width: usize) -> Line<'static> {
             let on = review.checked[g][i];
             let mut path = tilde(&item.path, &review.home);
             if item.is_dir {
-                path.push('/');
+                path.push(dir_mark(&path));
             }
             let note = review.notes.get(g).and_then(|notes| notes.get(i));
             Line::from(vec![

@@ -13,7 +13,7 @@ A desktop app built on the same engine is coming soon. Until then, Deskit is the
 
 ## Build
 
-Needs [Rust](https://rustup.rs) 1.85 or newer.
+Needs [Rust](https://rustup.rs) 1.95 or newer.
 
 ```sh
 cargo build --release

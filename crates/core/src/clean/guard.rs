@@ -5,7 +5,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::env::{Env, depth_below};
+use crate::env::{Env, below, depth_below};
 
 /// Folders, relative to home, that are never cleaned and never contained in
 /// something that is cleaned. The list covers every platform at once: being
@@ -100,11 +100,11 @@ impl Guard {
             temp_roots: env.vars.get("TMPDIR").cloned().into_iter().collect(),
             protected: PROTECTED
                 .iter()
-                .map(|p| env.home.join(p))
+                .map(|p| below(&env.home, p))
                 // Deskit's own records and held files are never a cleaning target.
                 .chain([env.data_dir()])
                 .collect(),
-            app_data_roots: APP_DATA_ROOTS.iter().map(|p| env.home.join(p)).collect(),
+            app_data_roots: APP_DATA_ROOTS.iter().map(|p| below(&env.home, p)).collect(),
         }
     }
 
@@ -160,9 +160,10 @@ fn is_app_cache(root: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::abs;
 
     fn guard() -> Guard {
-        Guard::new(&Env::new("/home/sam").with_var("TMPDIR", "/tmp/sam"))
+        Guard::new(&Env::new(abs("/home/sam")).with_var("TMPDIR", abs("/tmp/sam")))
     }
 
     #[test]
@@ -175,7 +176,7 @@ mod tests {
             "/home/sam/AppData/Local/Temp/x.tmp",
             "/tmp/sam/scratch",
         ] {
-            assert_eq!(g.check(Path::new(ok)), Ok(()), "{ok}");
+            assert_eq!(g.check(&abs(ok)), Ok(()), "{ok}");
         }
     }
 
@@ -193,7 +194,7 @@ mod tests {
             "relative/path",
         ] {
             assert_eq!(
-                g.check(Path::new(bad)),
+                g.check(&abs(bad)),
                 Err(if bad == "relative/path" {
                     "not a plain absolute path"
                 } else {
@@ -214,7 +215,7 @@ mod tests {
             "/home/sam/x",
         ] {
             assert_eq!(
-                g.check(Path::new(bad)),
+                g.check(&abs(bad)),
                 Err("too close to the top of your home folder"),
                 "{bad}"
             );
@@ -238,7 +239,7 @@ mod tests {
             "/HOME/SAM/LIBRARY/KEYCHAINS/x",
         ] {
             assert_eq!(
-                g.check(Path::new(bad)),
+                g.check(&abs(bad)),
                 Err("inside a protected folder"),
                 "{bad}"
             );
@@ -255,7 +256,7 @@ mod tests {
             "/home/sam/.config/discord/GPUCache",
             "/home/sam/AppData/Roaming/Code/logs",
         ] {
-            assert_eq!(g.check(Path::new(ok)), Ok(()), "{ok}");
+            assert_eq!(g.check(&abs(ok)), Ok(()), "{ok}");
         }
         for bad in [
             // The app's real data, and anything not on the list.
@@ -272,14 +273,21 @@ mod tests {
             "/home/sam/Documents/Project/Cache",
             "/home/sam/Library/Preferences/App/Cache",
             "/home/sam/Library/Containers/App/Cache",
-            // Deskit's own records, whatever the folder is called.
-            "/home/sam/Library/Application Support/Deskit/Cache",
-            "/home/sam/Library/Application Support/Deskit/logs",
         ] {
             assert_eq!(
-                g.check(Path::new(bad)),
+                g.check(&abs(bad)),
                 Err("inside a protected folder"),
                 "{bad}"
+            );
+        }
+        // Deskit's own records, wherever this system keeps them and whatever
+        // the folder inside is called.
+        let own = Env::new(abs("/home/sam")).data_dir();
+        for name in ["Cache", "logs"] {
+            assert_eq!(
+                g.check(&own.join(name)),
+                Err("inside a protected folder"),
+                "{name}"
             );
         }
     }
@@ -293,7 +301,7 @@ mod tests {
             "/home/sam/appdata/local",
         ] {
             assert_eq!(
-                g.check(Path::new(bad)),
+                g.check(&abs(bad)),
                 Err("contains a protected folder"),
                 "{bad}"
             );
@@ -304,7 +312,7 @@ mod tests {
     fn refuses_parent_segments() {
         let g = guard();
         assert_eq!(
-            g.check(Path::new("/home/sam/.cache/../Documents/x")),
+            g.check(&abs("/home/sam/.cache/../Documents/x")),
             Err("not a plain absolute path")
         );
     }

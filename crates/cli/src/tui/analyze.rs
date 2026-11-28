@@ -252,12 +252,12 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
 
         // Wake often while scanning so the counter and spinner keep moving.
         let wait = if app.scan.is_some() { 80 } else { 500 };
-        if event::poll(Duration::from_millis(wait))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press && app.on_key(key) {
-                    return Ok(());
-                }
-            }
+        if event::poll(Duration::from_millis(wait))?
+            && let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+            && app.on_key(key)
+        {
+            return Ok(());
         }
     }
 }
@@ -363,11 +363,11 @@ fn draw_files(frame: &mut Frame, area: Rect, report: &Report, state: &mut TableS
         return;
     }
     let rows = report.largest_files.iter().map(|f| {
-        let shown = f.path.strip_prefix(&report.root).unwrap_or(&f.path);
-        Row::new([
-            format!("{:>9}", format::bytes(f.bytes)),
-            shown.display().to_string(),
-        ])
+        let shown = match f.path.strip_prefix(&report.root) {
+            Ok(inside) => crate::plain::slashes(inside),
+            Err(_) => f.path.display().to_string(),
+        };
+        Row::new([format!("{:>9}", format::bytes(f.bytes)), shown])
     });
     let table = Table::new(rows, [Constraint::Length(9), Constraint::Min(8)])
         .column_spacing(2)
@@ -419,7 +419,7 @@ fn count(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);

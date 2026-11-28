@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn resolves_only_what_exists_one_level_per_wildcard() {
         let home = tempfile::tempdir().unwrap();
-        let home = home.path().canonicalize().unwrap();
+        let home = crate::env::real_path(home.path()).unwrap();
         fs::create_dir_all(home.join("Caches/alpha/deep")).unwrap();
         fs::create_dir_all(home.join("Caches/beta")).unwrap();
         fs::write(home.join("Caches/file.bin"), b"x").unwrap();

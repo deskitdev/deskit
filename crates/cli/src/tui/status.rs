@@ -99,18 +99,18 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         terminal.draw(|frame| draw(frame, app))?;
 
         let wait = REFRESH.saturating_sub(last_refresh.elapsed());
-        if event::poll(wait)? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind != KeyEventKind::Press {
-                    continue;
-                }
-                match key.code {
-                    _ if is_ctrl_c(&key) => return Ok(()),
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('c') => app.set_sort(ProcessSort::Cpu),
-                    KeyCode::Char('m') => app.set_sort(ProcessSort::Memory),
-                    _ => {}
-                }
+        if event::poll(wait)?
+            && let Event::Key(key) = event::read()?
+        {
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
+            match key.code {
+                _ if is_ctrl_c(&key) => return Ok(()),
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                KeyCode::Char('c') => app.set_sort(ProcessSort::Cpu),
+                KeyCode::Char('m') => app.set_sort(ProcessSort::Memory),
+                _ => {}
             }
         }
         if last_refresh.elapsed() >= REFRESH {

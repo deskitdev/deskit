@@ -9,7 +9,7 @@ use deskit_core::format;
 use deskit_core::held::{HOLD_PERIOD, Hold, Recovery};
 use deskit_core::status::Disk;
 
-use super::{Style, cells, columns, fraction, plural, squeeze, tilde};
+use super::{Style, cells, columns, dir_mark, fraction, plural, squeeze, tilde};
 
 pub struct Context<'a> {
     pub home: &'a Path,
@@ -339,7 +339,7 @@ fn group_block(o: &mut String, group: &Group, hue: usize, ctx: &Context, style: 
     for item in group.items.iter().take(shown) {
         let mut path = tilde(&item.path, ctx.home);
         if item.is_dir {
-            path.push('/');
+            path.push(dir_mark(&path));
         }
         // 2 indent + 9 size + 2 + bar + 2 = where the path starts.
         let room = style.width.saturating_sub(15 + ITEM_BAR);

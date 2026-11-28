@@ -59,10 +59,11 @@ pub(crate) fn location(env: &Env, path: &Path) -> std::result::Result<(), &'stat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::abs;
 
     #[test]
     fn location_refuses_everything_but_a_build_folder_in_a_project() {
-        let env = Env::new("/home/sam");
+        let env = Env::new(abs("/home/sam"));
         for (path, expected) in [
             ("/home/sam/code/web/node_modules", Ok(())),
             ("/home/sam/Documents/work/api/.venv", Ok(())),
@@ -128,12 +129,12 @@ mod tests {
                 Err("inside another build folder"),
             ),
         ] {
-            assert_eq!(location(&env, Path::new(path)), expected, "{path}");
+            assert_eq!(location(&env, &abs(path)), expected, "{path}");
         }
         // Wherever Deskit's own folder is, nothing in it is a project.
-        let env = Env::new("/home/sam").with_var("XDG_DATA_HOME", "/home/sam/data");
+        let env = Env::new(abs("/home/sam")).with_var("XDG_DATA_HOME", abs("/home/sam/data"));
         let own = env.data_dir().join("runs/1/items/0/pkg/node_modules");
-        if own.starts_with("/home/sam/data") {
+        if own.starts_with(abs("/home/sam/data")) {
             assert_eq!(location(&env, &own), Err("inside Deskit's own folder"));
         }
     }

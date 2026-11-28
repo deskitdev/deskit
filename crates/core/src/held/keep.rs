@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::env::Env;
+use crate::env::{Env, real_path};
 use crate::{Error, Result};
 
 const FILE_NAME: &str = "keep.txt";
@@ -110,12 +110,12 @@ pub fn full_path(path: &Path, base: &Path) -> Result<PathBuf> {
 
 fn resolve(path: &Path, base: &Path) -> Result<PathBuf> {
     let full = base.join(path);
-    if let Ok(real) = full.canonicalize() {
+    if let Ok(real) = real_path(&full) {
         return Ok(real);
     }
     let through_parent = full
         .parent()
-        .and_then(|parent| parent.canonicalize().ok())
+        .and_then(|parent| real_path(parent).ok())
         .zip(full.file_name())
         .map(|(parent, name)| parent.join(name));
     match through_parent {
@@ -144,7 +144,7 @@ mod tests {
     impl Home {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().canonicalize().unwrap();
+            let path = real_path(dir.path()).unwrap();
             Self { _dir: dir, path }
         }
 
@@ -191,10 +191,14 @@ mod tests {
             list.remove(Path::new("never-added"), &home.path).unwrap(),
             None
         );
-        assert!(matches!(
-            list.add(Path::new("missing/../../x"), &home.path),
-            Err(Error::InvalidKeepPath(_))
-        ));
+        // Unix cannot follow `..` out of a folder that is not there. Windows
+        // works such a path out without looking, so there it is simply a path.
+        if cfg!(unix) {
+            assert!(matches!(
+                list.add(Path::new("missing/../../x"), &home.path),
+                Err(Error::InvalidKeepPath(_))
+            ));
+        }
         assert!(list.paths.is_empty());
     }
 
@@ -216,16 +220,15 @@ mod tests {
         let file = env.data_dir().join(FILE_NAME);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
 
-        fs::write(
-            &file,
-            "# note\n\n/home/sam/.cache/a\n  /home/sam/.cache/a  \n",
-        )
-        .unwrap();
+        let kept = crate::env::abs("/home/sam/.cache/a");
+        let line = kept.display();
+        fs::write(&file, format!("# note\n\n{line}\n  {line}  \n")).unwrap();
         let list = KeepList::load(&env).unwrap();
-        assert_eq!(list.paths, [PathBuf::from("/home/sam/.cache/a")]);
+        assert_eq!(list.paths.as_slice(), std::slice::from_ref(&kept));
 
-        for bad in ["relative/path", "~/.cache/a", "/home/sam/../other"] {
-            fs::write(&file, format!("/home/sam/ok\n{bad}\n")).unwrap();
+        let climbing = format!("{}/../other", crate::env::abs("/home/sam").display());
+        for bad in ["relative/path", "~/.cache/a", climbing.as_str()] {
+            fs::write(&file, format!("{line}\n{bad}\n")).unwrap();
             assert!(
                 matches!(
                     KeepList::load(&env),

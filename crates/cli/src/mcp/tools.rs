@@ -1026,7 +1026,10 @@ mod tests {
             json!({ "paths": ["~/code/client"] }),
         )
         .unwrap();
-        assert_eq!(kept["added"], json!([home.path.join("code/client")]));
+        assert_eq!(
+            kept["added"],
+            json!([home.path.join("code").join("client")])
+        );
         let again = tool(
             &mut server,
             "keep_add",
@@ -1064,8 +1067,14 @@ mod tests {
         );
         assert!(error(&mut server, "purge_preview", json!({ "paths": "~/code" })).contains("list"));
         assert!(error(&mut server, "purge_preview", json!({ "paths": [] })).contains("at least"));
+        let elsewhere = Home::new();
         assert!(
-            error(&mut server, "purge_preview", json!({ "paths": ["/usr"] })).contains("outside")
+            error(
+                &mut server,
+                "purge_preview",
+                json!({ "paths": [elsewhere.path] })
+            )
+            .contains("outside")
         );
         assert!(
             error(&mut server, "clean_preview", json!({ "include": ["nope"] }))

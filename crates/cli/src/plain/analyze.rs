@@ -58,8 +58,11 @@ pub fn render(r: &Report, limit: usize, style: Style) -> String {
     if !r.largest_files.is_empty() {
         let _ = writeln!(o, "\n  {}", style.bold("Largest files"));
         for f in &r.largest_files {
-            let shown = f.path.strip_prefix(&r.root).unwrap_or(&f.path);
-            let _ = writeln!(o, "  {:>9}  {}", format::bytes(f.bytes), shown.display());
+            let shown = match f.path.strip_prefix(&r.root) {
+                Ok(inside) => super::slashes(inside),
+                Err(_) => f.path.display().to_string(),
+            };
+            let _ = writeln!(o, "  {:>9}  {shown}", format::bytes(f.bytes));
         }
     }
 

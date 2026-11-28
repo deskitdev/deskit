@@ -1,0 +1,2 @@
+# One line ending everywhere, so files read the same on every system.
+* text=auto eol=lf

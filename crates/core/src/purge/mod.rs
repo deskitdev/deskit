@@ -23,7 +23,7 @@ use serde::Serialize;
 pub use self::kinds::{KINDS, Kind};
 use self::location::SYSTEM_TOP;
 pub(crate) use self::location::location;
-use crate::env::Env;
+use crate::env::{Env, below, real_path};
 use crate::fsutil::measure;
 use crate::held::{Hold, Outcome, Recovery, Store, Target, execute_checked, unmoved};
 use crate::{Error, Result};
@@ -149,9 +149,7 @@ pub fn plan_with_progress(
 ) -> Result<Plan> {
     let mut real_roots = Vec::new();
     for root in roots {
-        let real = root
-            .canonicalize()
-            .map_err(|_| Error::NotFound(root.clone()))?;
+        let real = real_path(root).map_err(|_| Error::NotFound(root.clone()))?;
         if !real.is_dir() {
             return Err(Error::NotADirectory(root.clone()));
         }
@@ -288,7 +286,7 @@ fn last_active(project: &Path, built: Option<SystemTime>) -> Option<SystemTime> 
         }
     }
     for file in GIT_ACTIVITY {
-        newest = newest.max(modified(&project.join(file)));
+        newest = newest.max(modified(&below(project, file)));
     }
     newest
 }
@@ -335,7 +333,7 @@ mod tests {
     impl Home {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().canonicalize().unwrap();
+            let path = real_path(dir.path()).unwrap();
             Self { _dir: dir, path }
         }
 
@@ -531,17 +529,11 @@ mod tests {
             "code/old/node_modules",
             "code/old/node_modules/pkg",
         ] {
-            fs::File::open(home.path.join(dir))
-                .unwrap()
-                .set_modified(now - DAY * 90)
-                .unwrap();
+            crate::env::set_modified(&home.path.join(dir), now - DAY * 90);
         }
 
         // Git's own folder was just created; only its files show the commit.
-        fs::File::open(home.path.join("code/committed/.git"))
-            .unwrap()
-            .set_modified(now - DAY * 90)
-            .unwrap();
+        crate::env::set_modified(&home.path.join("code/committed/.git"), now - DAY * 90);
 
         let plan = home.plan(&Options::default(), SystemTime::now());
 

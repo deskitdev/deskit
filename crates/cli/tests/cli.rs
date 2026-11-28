@@ -17,7 +17,7 @@ struct Home {
 impl Home {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().canonicalize().unwrap();
+        let path = deskit_core::env::real_path(dir.path()).unwrap();
         fs::create_dir_all(path.join("tmp")).unwrap();
         Self { _dir: dir, path }
     }
@@ -115,7 +115,22 @@ fn age(path: &Path, days: u64) {
             age(&entry.path(), days);
         }
     }
-    fs::File::open(path).unwrap().set_modified(then).unwrap();
+    set_modified(path, then);
+}
+
+/// Sets when a file or folder was last changed. Windows needs a folder to
+/// be opened in a particular way before it lets its times be set.
+fn set_modified(path: &Path, time: SystemTime) {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS for folders.
+        options.access_mode(0x0100).custom_flags(0x0200_0000);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options.open(path).unwrap().set_modified(time).unwrap();
 }
 
 /// A cache every platform's built-in rules clean by default, and that
@@ -440,8 +455,14 @@ fn mcp_server_previews_purges_and_undoes_over_stdio() {
 fn the_agent_skill_and_llms_txt_only_name_things_that_exist() {
     let home = Home::new();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let skill = fs::read_to_string(repo.join("skills/deskit/SKILL.md")).unwrap();
-    let llms = fs::read_to_string(repo.join("llms.txt")).unwrap();
+    // A Windows checkout may have rewritten the line endings.
+    let read = |file: &str| {
+        fs::read_to_string(repo.join(file))
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let skill = read("skills/deskit/SKILL.md");
+    let llms = read("llms.txt");
 
     let top = home.ok(&["--help"]);
     let commands = [
