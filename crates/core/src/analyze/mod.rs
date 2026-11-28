@@ -5,8 +5,12 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use jwalk::WalkDir;
+use jwalk::{Parallelism, WalkDir};
 use serde::Serialize;
+
+mod live;
+
+pub use live::{Folder, Listing, Live, Row, list};
 
 use crate::fsutil::{disk_size, first_sighting};
 use crate::{Error, Result};
@@ -77,6 +81,26 @@ impl Progress {
     }
 }
 
+/// How many threads read folders at once. A scan of a whole home folder with
+/// every core busy leaves the machine hard to use, and past a handful of
+/// threads the disk, not the processor, sets the pace.
+pub(crate) fn threads() -> usize {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    (cores / 2).clamp(1, 6)
+}
+
+/// Checks that `root` is a folder that can be scanned and returns its real path.
+pub(crate) fn real_root(root: &Path) -> Result<PathBuf> {
+    let real = crate::env::real_path(root).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Error::NotFound(root.to_path_buf()),
+        _ => Error::io(format!("cannot open {}", root.display()), e),
+    })?;
+    if !real.is_dir() {
+        return Err(Error::NotADirectory(real));
+    }
+    Ok(real)
+}
+
 /// Walks `root` and reports how much space each direct child occupies.
 pub fn scan(root: &Path, options: &Options) -> Result<Report> {
     scan_with_progress(root, options, &Progress::default())
@@ -85,13 +109,7 @@ pub fn scan(root: &Path, options: &Options) -> Result<Report> {
 /// Like [`scan`], but reports progress and returns [`Error::Cancelled`] soon
 /// after [`Progress::cancel`] is called.
 pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -> Result<Report> {
-    let root = crate::env::real_path(root).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => Error::NotFound(root.to_path_buf()),
-        _ => Error::io(format!("cannot open {}", root.display()), e),
-    })?;
-    if !root.is_dir() {
-        return Err(Error::NotADirectory(root));
-    }
+    let root = real_root(root)?;
 
     let mut children: HashMap<PathBuf, Entry> = HashMap::new();
     let mut largest: BinaryHeap<Reverse<(u64, PathBuf)>> = BinaryHeap::new();
@@ -109,6 +127,7 @@ pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -
     let walker = WalkDir::new(&root)
         .skip_hidden(false)
         .follow_links(false)
+        .parallelism(Parallelism::RayonNewPool(threads()))
         .sort(false);
 
     for item in walker {

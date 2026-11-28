@@ -1,14 +1,12 @@
 //! Interactive disk usage explorer. Read-only: it never modifies files.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use deskit_core::analyze::{Options, Progress, Report, scan_with_progress};
-use deskit_core::{Error, format};
+use deskit_core::analyze::{self, File, Folder, Listing, Live, Options};
+use deskit_core::format;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -17,6 +15,7 @@ use ratatui::widgets::{Paragraph, Row, Table, TableState};
 use ratatui::{DefaultTerminal, Frame};
 
 use super::{ACCENT, bar, dim, fraction, hints, is_ctrl_c, panel};
+use crate::plain::squeeze_start;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -26,114 +25,150 @@ enum View {
     LargestFiles,
 }
 
-struct Scan {
-    path: PathBuf,
-    progress: Arc<Progress>,
-    result: Receiver<deskit_core::Result<Report>>,
-    started: Instant,
-    /// Entry to highlight once the scan lands, used when moving to a parent.
-    reselect: Option<PathBuf>,
-}
-
 pub struct App {
     options: Options,
-    report: Option<Arc<Report>>,
-    /// Finished scans by directory, so going back is instant.
-    cache: HashMap<PathBuf, Arc<Report>>,
+    /// The scan every folder on screen takes its sizes from. One walk covers
+    /// everything below where it started, so moving around inside it never
+    /// starts another.
+    live: Option<Arc<Live>>,
+    started: Instant,
+    /// Whether scans run on a thread of their own. Tests run them in place.
+    background: bool,
+    /// The folder being shown, as read once when it was opened.
+    listing: Option<Listing>,
+    /// That folder with the sizes counted so far.
+    folder: Option<Folder>,
+    largest: Vec<File>,
+    largest_exact: bool,
+    /// The scan has ended and the screen shows its last numbers.
+    settled: bool,
+    /// The highlight was moved since this folder was opened. Until then it
+    /// stays on the top line while rows change places under it.
+    moved: bool,
     view: View,
     entries: TableState,
     files: TableState,
-    scan: Option<Scan>,
     notice: Option<String>,
 }
 
 impl App {
     pub fn new(root: PathBuf, options: Options) -> Self {
+        Self::with(root, options, true)
+    }
+
+    fn with(root: PathBuf, options: Options, background: bool) -> Self {
         let mut app = Self {
             options,
-            report: None,
-            cache: HashMap::new(),
+            live: None,
+            started: Instant::now(),
+            background,
+            listing: None,
+            folder: None,
+            largest: Vec::new(),
+            largest_exact: true,
+            settled: false,
+            moved: false,
             view: View::Entries,
             entries: TableState::default(),
             files: TableState::default(),
-            scan: None,
             notice: None,
         };
-        app.start_scan(root, None);
+        app.scan(&root, None, None);
         app
     }
 
-    fn start_scan(&mut self, path: PathBuf, reselect: Option<PathBuf>) {
-        self.cancel_scan();
-        let progress = Arc::new(Progress::default());
-        let (sender, result) = mpsc::channel();
-        std::thread::spawn({
-            let path = path.clone();
-            let options = self.options.clone();
-            let progress = Arc::clone(&progress);
-            move || {
-                // The receiver is gone if the user quit or moved on; nothing to do then.
-                let _ = sender.send(scan_with_progress(&path, &options, &progress));
-            }
-        });
-        self.scan = Some(Scan {
-            path,
-            progress,
-            result,
-            started: Instant::now(),
-            reselect,
-        });
-    }
-
-    fn cancel_scan(&mut self) {
-        if let Some(scan) = self.scan.take() {
-            scan.progress.cancel();
-        }
-    }
-
-    /// Picks up a finished background scan, if there is one.
-    fn poll_scan(&mut self) {
-        let Some(scan) = &self.scan else { return };
-        let outcome = match scan.result.try_recv() {
-            Ok(outcome) => outcome,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                self.scan = None;
-                self.notice = Some("scan stopped unexpectedly".to_string());
+    /// Starts a scan of `root` and shows `dir` inside it (or `root` itself).
+    fn scan(&mut self, root: &Path, dir: Option<PathBuf>, reselect: Option<PathBuf>) {
+        let live = match Live::new(root) {
+            Ok(live) => Arc::new(live),
+            Err(err) => {
+                self.notice = Some(err.to_string());
                 return;
             }
         };
-        let Some(scan) = self.scan.take() else { return };
-        match outcome {
-            Ok(report) => {
-                let report = Arc::new(report);
-                self.cache.insert(report.root.clone(), Arc::clone(&report));
-                self.show(report, scan.reselect.as_deref());
-            }
-            Err(Error::Cancelled) => {}
-            Err(err) => self.notice = Some(err.to_string()),
+        self.stop_scan();
+        if self.background {
+            let live = Arc::clone(&live);
+            std::thread::spawn(move || live.run());
+        }
+        let dir = dir.unwrap_or_else(|| live.root().to_path_buf());
+        self.live = Some(live);
+        self.started = Instant::now();
+        self.settled = false;
+        self.open(&dir, reselect.as_deref());
+    }
+
+    fn stop_scan(&mut self) {
+        if let Some(live) = &self.live {
+            live.stop();
         }
     }
 
-    fn show(&mut self, report: Arc<Report>, reselect: Option<&Path>) {
-        let index = reselect
-            .and_then(|path| report.entries.iter().position(|e| e.path == path))
-            .unwrap_or(0);
-        self.entries
-            .select((!report.entries.is_empty()).then_some(index));
-        self.files
-            .select((!report.largest_files.is_empty()).then_some(0));
-        self.view = View::Entries;
-        self.report = Some(report);
+    fn scanning(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.is_running())
     }
 
-    fn open(&mut self, path: PathBuf, reselect: Option<PathBuf>) {
-        match self.cache.get(&path).cloned() {
-            Some(report) => {
-                self.cancel_scan();
-                self.show(report, reselect.as_deref());
+    /// Shows `dir`. One read of that folder, so it is on screen at once; the
+    /// sizes of what is inside follow from the scan.
+    fn open(&mut self, dir: &Path, reselect: Option<&Path>) {
+        let listing = match analyze::list(dir) {
+            Ok(listing) => listing,
+            Err(err) => {
+                self.notice = Some(err.to_string());
+                return;
             }
-            None => self.start_scan(path, reselect),
+        };
+        self.listing = Some(listing);
+        self.folder = None;
+        self.view = View::Entries;
+        self.entries.select(None);
+        self.files.select(None);
+        self.moved = false;
+        self.refresh();
+        if let (Some(path), Some(folder)) = (reselect, &self.folder)
+            && let Some(index) = folder.rows.iter().position(|row| row.path == path)
+        {
+            self.entries.select(Some(index));
+            self.moved = true;
+        }
+    }
+
+    /// Takes the latest sizes from the scan. Rows move as they grow, so once
+    /// the highlight has been put somewhere it stays on that entry, not on
+    /// that line.
+    fn refresh(&mut self) {
+        let (Some(live), Some(listing)) = (&self.live, &self.listing) else {
+            return;
+        };
+        // Read first: a scan that ends during the lines below gets one more
+        // refresh, so its last numbers are never missed.
+        let running = live.is_running();
+        let folder = live.folder(listing);
+        let (largest, exact) = live.largest(&listing.path, self.options.top_files);
+
+        let held = self
+            .folder
+            .as_ref()
+            .zip(self.entries.selected())
+            .filter(|_| self.moved)
+            .and_then(|(old, index)| old.rows.get(index))
+            .and_then(|row| folder.rows.iter().position(|new| new.path == row.path));
+        self.entries
+            .select((!folder.rows.is_empty()).then_some(held.unwrap_or(0)));
+        let file = self.files.selected().unwrap_or(0);
+        self.files
+            .select((!largest.is_empty()).then_some(file.min(largest.len().saturating_sub(1))));
+
+        self.folder = Some(folder);
+        self.largest = largest;
+        self.largest_exact = exact;
+        self.settled = !running;
+    }
+
+    /// Called between key presses: keeps the numbers moving while scanning.
+    fn tick(&mut self) {
+        if !self.settled {
+            self.refresh();
         }
     }
 
@@ -141,36 +176,49 @@ impl App {
         if self.view != View::Entries {
             return;
         }
-        let Some(report) = &self.report else { return };
-        let Some(entry) = self.entries.selected().and_then(|i| report.entries.get(i)) else {
+        let Some(folder) = &self.folder else { return };
+        let Some(row) = self.entries.selected().and_then(|i| folder.rows.get(i)) else {
             return;
         };
-        if entry.is_dir {
-            self.open(entry.path.clone(), None);
+        if row.is_dir {
+            let path = row.path.clone();
+            self.open(&path, None);
         } else {
-            self.notice = Some(format!("{} is a file", entry.name));
+            self.notice = Some(format!("{} is a file", row.name));
         }
     }
 
     fn go_up(&mut self) {
-        let Some(report) = &self.report else { return };
-        let current = report.root.clone();
-        match current.parent() {
-            Some(parent) => self.open(parent.to_path_buf(), Some(current)),
-            None => self.notice = Some("already at the top".to_string()),
+        let (Some(live), Some(listing)) = (&self.live, &self.listing) else {
+            return;
+        };
+        let current = listing.path.clone();
+        let Some(parent) = current.parent().map(Path::to_path_buf) else {
+            self.notice = Some("already at the top".to_string());
+            return;
+        };
+        if parent.starts_with(live.root()) {
+            self.open(&parent, Some(&current));
+        } else {
+            // Above where the scan started nothing has been counted.
+            self.scan(&parent, None, Some(current));
         }
     }
 
+    /// Counts everything again, staying on the folder being shown.
     fn rescan(&mut self) {
-        let Some(report) = &self.report else { return };
-        let root = report.root.clone();
-        self.cache.remove(&root);
+        let (Some(live), Some(listing)) = (&self.live, &self.listing) else {
+            return;
+        };
+        let root = live.root().to_path_buf();
+        let dir = listing.path.clone();
         let reselect = self
-            .entries
-            .selected()
-            .and_then(|i| report.entries.get(i))
-            .map(|e| e.path.clone());
-        self.start_scan(root, reselect);
+            .folder
+            .as_ref()
+            .zip(self.entries.selected())
+            .and_then(|(folder, index)| folder.rows.get(index))
+            .map(|row| row.path.clone());
+        self.scan(&root, Some(dir), reselect);
     }
 
     fn toggle_view(&mut self) {
@@ -181,10 +229,9 @@ impl App {
     }
 
     fn row_count(&self) -> usize {
-        match (&self.report, self.view) {
-            (Some(r), View::Entries) => r.entries.len(),
-            (Some(r), View::LargestFiles) => r.largest_files.len(),
-            (None, _) => 0,
+        match self.view {
+            View::Entries => self.folder.as_ref().map_or(0, |folder| folder.rows.len()),
+            View::LargestFiles => self.largest.len(),
         }
     }
 
@@ -199,6 +246,7 @@ impl App {
         };
         let current = state.selected().unwrap_or(0);
         state.select(Some(target(current, count).min(count - 1)));
+        self.moved = true;
     }
 
     /// Returns true when the app should exit.
@@ -208,10 +256,9 @@ impl App {
             _ if is_ctrl_c(&key) => return true,
             KeyCode::Char('q') => return true,
             KeyCode::Esc => {
-                // Esc backs out of a running scan first, but only if there is
-                // something to go back to.
-                if self.scan.is_some() && self.report.is_some() {
-                    self.cancel_scan();
+                // Esc first stops a running scan, leaving what it counted.
+                if self.scanning() {
+                    self.stop_scan();
                 } else {
                     return true;
                 }
@@ -234,24 +281,24 @@ impl App {
 
 pub fn run(root: PathBuf, options: Options) -> Result<()> {
     let mut app = App::new(root, options);
+    // Nothing to show means the folder could not be opened; say why.
+    if app.folder.is_none() {
+        anyhow::bail!(app.notice.take().unwrap_or_else(|| "scan failed".into()));
+    }
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
     ratatui::restore();
-    app.cancel_scan();
+    app.stop_scan();
     result
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     loop {
-        app.poll_scan();
-        // The very first scan failing leaves nothing to show; report it instead.
-        if app.report.is_none() && app.scan.is_none() {
-            anyhow::bail!(app.notice.take().unwrap_or_else(|| "scan failed".into()));
-        }
+        app.tick();
         terminal.draw(|frame| draw(frame, app))?;
 
-        // Wake often while scanning so the counter and spinner keep moving.
-        let wait = if app.scan.is_some() { 80 } else { 500 };
+        // Wake often while scanning so the sizes and spinner keep moving.
+        let wait = if app.settled { 500 } else { 100 };
         if event::poll(Duration::from_millis(wait))?
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
@@ -270,12 +317,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ])
     .areas(frame.area());
 
-    match app.report.clone() {
-        Some(report) => {
-            draw_header(frame, header, &report);
+    match &app.folder {
+        Some(folder) => {
+            draw_header(frame, header, folder, app);
             match app.view {
-                View::Entries => draw_entries(frame, body, &report, &mut app.entries),
-                View::LargestFiles => draw_files(frame, body, &report, &mut app.files),
+                View::Entries => draw_entries(frame, body, folder, &mut app.entries),
+                View::LargestFiles => {
+                    let exact = app.largest_exact;
+                    draw_files(frame, body, folder, &app.largest, exact, &mut app.files)
+                }
             }
         }
         None => frame.render_widget(panel("Disk usage"), body),
@@ -283,25 +333,54 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_footer(frame, footer, app);
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, report: &Report) {
+/// A size, marked with `+` while more may still be added to it.
+fn size(bytes: u64, counting: bool) -> String {
+    match (counting, bytes) {
+        (true, 0) => "…".to_string(),
+        (true, _) => format!("{}+", format::bytes(bytes)),
+        (false, _) => format::bytes(bytes),
+    }
+}
+
+fn draw_header(frame: &mut Frame, area: Rect, folder: &Folder, app: &App) {
     let mut spans = vec![
         Span::styled(
-            format!(" {}", report.root.display()),
+            // The path gives way so the numbers and the scan's state fit.
+            format!(
+                " {}",
+                squeeze_start(
+                    &folder.path.display().to_string(),
+                    (area.width as usize / 3).max(16)
+                )
+            ),
             Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("  {}", format::bytes(report.total_bytes)),
+            format!("  {}", size(folder.bytes, folder.counting)),
             Style::new().add_modifier(Modifier::BOLD),
         ),
         dim(format!(
             " · {} files · {} folders",
-            count(report.file_count),
-            count(report.dir_count)
+            count(folder.file_count),
+            count(folder.dir_count)
         )),
     ];
-    if report.unreadable > 0 {
+    if folder.unreadable > 0 {
         spans.push(Span::styled(
-            format!(" · {} unreadable", count(report.unreadable)),
+            format!(" · {} unreadable", count(folder.unreadable)),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    if app.scanning() {
+        let step = (app.started.elapsed().as_millis() / 80) as usize % SPINNER.len();
+        spans.push(Span::styled(
+            format!("  {} ", SPINNER[step]),
+            Style::new().fg(ACCENT),
+        ));
+        spans.push(dim("counting · esc to stop"));
+    } else if app.live.as_ref().is_some_and(|live| live.was_stopped()) {
+        spans.push(Span::styled(
+            "  stopped early, + sizes are incomplete · r to count again",
             Style::new().fg(Color::Yellow),
         ));
     }
@@ -312,9 +391,9 @@ fn selected_style() -> Style {
     Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
 }
 
-fn draw_entries(frame: &mut Frame, area: Rect, report: &Report, state: &mut TableState) {
-    let block = panel(format!("Contents · {}", count(report.entries.len() as u64)));
-    if report.entries.is_empty() {
+fn draw_entries(frame: &mut Frame, area: Rect, folder: &Folder, state: &mut TableState) {
+    let block = panel(format!("Contents · {}", count(folder.rows.len() as u64)));
+    if folder.rows.is_empty() {
         let empty = Paragraph::new(dim("This folder is empty"))
             .alignment(Alignment::Center)
             .block(block);
@@ -323,24 +402,24 @@ fn draw_entries(frame: &mut Frame, area: Rect, report: &Report, state: &mut Tabl
     }
 
     let bar_width = (area.width / 4).clamp(8, 30) as usize;
-    let rows = report.entries.iter().map(|e| {
-        let share = fraction(e.bytes, report.total_bytes);
+    let rows = folder.rows.iter().map(|row| {
+        let share = fraction(row.bytes, folder.bytes);
         let [filled, empty] = bar(share, bar_width, ACCENT);
         Row::new([
-            Line::from(format!("{:>9}", format::bytes(e.bytes))),
+            Line::from(format!("{:>10}", size(row.bytes, row.counting))),
             Line::from(vec![filled, empty]),
             Line::from(dim(format!("{:>5.1}%", share * 100.0))),
-            Line::from(if e.is_dir {
-                format!("{}/", e.name)
+            Line::from(if row.is_dir {
+                format!("{}/", row.name)
             } else {
-                e.name.clone()
+                row.name.clone()
             }),
         ])
     });
     let table = Table::new(
         rows,
         [
-            Constraint::Length(9),
+            Constraint::Length(10),
             Constraint::Length(bar_width as u16),
             Constraint::Length(6),
             Constraint::Min(8),
@@ -353,23 +432,43 @@ fn draw_entries(frame: &mut Frame, area: Rect, report: &Report, state: &mut Tabl
     frame.render_stateful_widget(table, area, state);
 }
 
-fn draw_files(frame: &mut Frame, area: Rect, report: &Report, state: &mut TableState) {
-    let block = panel("Largest files");
-    if report.largest_files.is_empty() {
-        let empty = Paragraph::new(dim("No files here"))
+fn draw_files(
+    frame: &mut Frame,
+    area: Rect,
+    folder: &Folder,
+    largest: &[File],
+    exact: bool,
+    state: &mut TableState,
+) {
+    let title = if folder.counting {
+        "Largest files · so far".to_string()
+    } else if !exact {
+        // Only the largest files of the whole scan are remembered.
+        "Largest files · only those among the largest of the whole scan".to_string()
+    } else {
+        "Largest files".to_string()
+    };
+    let block = panel(title);
+    if largest.is_empty() {
+        let text = if folder.counting {
+            "None found yet"
+        } else {
+            "No files here"
+        };
+        let empty = Paragraph::new(dim(text))
             .alignment(Alignment::Center)
             .block(block);
         frame.render_widget(empty, area);
         return;
     }
-    let rows = report.largest_files.iter().map(|f| {
-        let shown = match f.path.strip_prefix(&report.root) {
+    let rows = largest.iter().map(|f| {
+        let shown = match f.path.strip_prefix(&folder.path) {
             Ok(inside) => crate::plain::slashes(inside),
             Err(_) => f.path.display().to_string(),
         };
-        Row::new([format!("{:>9}", format::bytes(f.bytes)), shown])
+        Row::new([format!("{:>10}", format::bytes(f.bytes)), shown])
     });
-    let table = Table::new(rows, [Constraint::Length(9), Constraint::Min(8)])
+    let table = Table::new(rows, [Constraint::Length(10), Constraint::Min(8)])
         .column_spacing(2)
         .row_highlight_style(selected_style())
         .highlight_symbol("▌ ")
@@ -378,21 +477,7 @@ fn draw_files(frame: &mut Frame, area: Rect, report: &Report, state: &mut TableS
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let line = if let Some(scan) = &app.scan {
-        let frame_index = (scan.started.elapsed().as_millis() / 80) as usize % SPINNER.len();
-        let mut spans = vec![
-            Span::styled(
-                format!(" {} ", SPINNER[frame_index]),
-                Style::new().fg(ACCENT),
-            ),
-            Span::raw(format!("Scanning {}", scan.path.display())),
-            dim(format!(" · {} files", count(scan.progress.files_seen()))),
-        ];
-        if app.report.is_some() {
-            spans.push(dim(" · esc to cancel"));
-        }
-        Line::from(spans)
-    } else if let Some(notice) = &app.notice {
+    let line = if let Some(notice) = &app.notice {
         Line::from(Span::styled(
             format!(" {notice}"),
             Style::new().fg(Color::Yellow),
@@ -407,7 +492,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("enter", "open"),
             ("←", "back"),
             ("f", toggle),
-            ("r", "rescan"),
+            ("r", "count again"),
             ("q", super::leave()),
         ])
     };
@@ -450,13 +535,25 @@ mod tests {
         dir
     }
 
+    /// An app whose scans run only when the test says so.
+    fn app(dir: &Path) -> App {
+        App::with(dir.to_path_buf(), Options::default(), false)
+    }
+
+    /// Lets the scan run to its end, then shows the result.
     fn settle(app: &mut App) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while app.scan.is_some() {
-            assert!(Instant::now() < deadline, "scan did not finish");
-            app.poll_scan();
-            std::thread::sleep(Duration::from_millis(5));
+        if let Some(live) = app.live.clone()
+            && live.is_running()
+        {
+            live.run();
         }
+        app.tick();
+    }
+
+    fn settled(dir: &Path) -> App {
+        let mut app = app(dir);
+        settle(&mut app);
+        app
     }
 
     fn press(app: &mut App, code: KeyCode) -> bool {
@@ -465,68 +562,134 @@ mod tests {
         quit
     }
 
-    fn root_name(app: &App) -> String {
-        let root = &app.report.as_ref().unwrap().root;
-        root.file_name().unwrap().to_string_lossy().into_owned()
+    fn here(app: &App) -> String {
+        let path = &app.folder.as_ref().unwrap().path;
+        path.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    fn selected(app: &App) -> String {
+        let folder = app.folder.as_ref().unwrap();
+        folder.rows[app.entries.selected().unwrap()].name.clone()
+    }
+
+    fn screen(app: &mut App) -> String {
+        render_to_string(100, 12, |frame| draw(frame, app))
     }
 
     #[test]
-    fn shows_scanning_then_contents() {
+    fn lists_the_folder_at_once_then_fills_in_sizes() {
         let dir = fixture();
-        let mut app = App::new(dir.path().to_path_buf(), Options::default());
-        let screen = render_to_string(90, 12, |frame| draw(frame, &mut app));
-        assert!(screen.contains("Scanning"), "{screen}");
+        let mut app = app(dir.path());
 
-        settle(&mut app);
-        let screen = render_to_string(90, 12, |frame| draw(frame, &mut app));
-        for expected in ["big/", "small/", "loose.txt", "4 files", "▌", "quit"] {
-            assert!(
-                screen.contains(expected),
-                "missing {expected:?} in:\n{screen}"
-            );
+        // Nothing has been counted, yet everything is already listed.
+        let before = screen(&mut app);
+        for expected in [
+            "big/",
+            "small/",
+            "loose.txt",
+            "counting",
+            "esc to stop",
+            "…",
+        ] {
+            assert!(before.contains(expected), "missing {expected:?}:\n{before}");
         }
+        assert!(!app.settled);
+
+        settle(&mut app);
+        let after = screen(&mut app);
+        for expected in ["big/", "small/", "loose.txt", "4 files", "▌", "quit"] {
+            assert!(after.contains(expected), "missing {expected:?}:\n{after}");
+        }
+        for gone in ["counting", "… ", "+"] {
+            assert!(!after.contains(gone), "still has {gone:?}:\n{after}");
+        }
+        assert!(app.settled);
+        assert_eq!(selected(&app), "big", "an untouched highlight stays on top");
+
+        // Once moved, it follows its entry through a recount.
+        press(&mut app, KeyCode::End);
+        assert_eq!(selected(&app), "loose.txt");
+        app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(selected(&app), "loose.txt");
+        assert_eq!(app.entries.selected(), Some(0), "sizes are pending again");
+        settle(&mut app);
+        assert_eq!(selected(&app), "loose.txt");
+        assert_eq!(app.entries.selected(), Some(2));
     }
 
     #[test]
-    fn navigates_into_folders_and_back() {
+    fn opening_folders_inside_the_scan_starts_no_new_scan() {
         let dir = fixture();
-        let mut app = App::new(dir.path().to_path_buf(), Options::default());
-        settle(&mut app);
-        let top = root_name(&app);
+        let mut app = settled(dir.path());
+        let scan = Arc::as_ptr(app.live.as_ref().unwrap());
+        let top = here(&app);
+        press(&mut app, KeyCode::Home);
 
         assert!(!press(&mut app, KeyCode::Enter));
-        assert_eq!(root_name(&app), "big");
-        let screen = render_to_string(90, 12, |frame| draw(frame, &mut app));
-        assert!(
-            screen.contains("nested/") && screen.contains("a.bin"),
-            "{screen}"
-        );
+        assert_eq!(here(&app), "big");
+        let text = screen(&mut app);
+        assert!(text.contains("nested/") && text.contains("a.bin"), "{text}");
+        assert!(text.contains("2 files"), "{text}");
 
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
-        assert_eq!(root_name(&app), "nested");
+        assert_eq!(here(&app), "nested");
 
         // Going back highlights the folder we came from.
         press(&mut app, KeyCode::Left);
-        assert_eq!(root_name(&app), "big");
-        let report = app.report.clone().unwrap();
         assert_eq!(
-            report.entries[app.entries.selected().unwrap()].name,
-            "nested"
+            (here(&app), selected(&app)),
+            ("big".into(), "nested".into())
         );
-
         press(&mut app, KeyCode::Backspace);
-        assert_eq!(root_name(&app), top);
-        let report = app.report.clone().unwrap();
-        assert_eq!(report.entries[app.entries.selected().unwrap()].name, "big");
+        assert_eq!((here(&app), selected(&app)), (top, "big".into()));
+
+        assert_eq!(Arc::as_ptr(app.live.as_ref().unwrap()), scan);
+    }
+
+    #[test]
+    fn going_above_the_scan_or_counting_again_starts_a_new_one() {
+        let dir = fixture();
+        let mut app = settled(&dir.path().join("big"));
+        let first = Arc::as_ptr(app.live.as_ref().unwrap());
+
+        press(&mut app, KeyCode::Left);
+        assert_eq!(selected(&app), "big");
+        let second = Arc::as_ptr(app.live.as_ref().unwrap());
+        assert_ne!(first, second);
+        assert!(screen(&mut app).contains("4 files"));
+
+        // Counting again stays on the folder and entry being shown.
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        let entry = selected(&app);
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!((here(&app), selected(&app)), ("big".into(), entry));
+        assert_ne!(Arc::as_ptr(app.live.as_ref().unwrap()), second);
+        assert!(app.settled);
+    }
+
+    #[test]
+    fn esc_stops_a_scan_and_says_the_sizes_are_incomplete() {
+        let dir = fixture();
+        let mut app = app(dir.path());
+        assert!(app.scanning());
+
+        assert!(!press(&mut app, KeyCode::Esc), "the first esc only stops");
+        let text = render_to_string(140, 12, |frame| draw(frame, &mut app));
+        assert!(text.contains("stopped early"), "{text}");
+        assert!(text.contains("r to count again"), "{text}");
+        assert!(!app.scanning() && app.settled);
+
+        assert!(press(&mut app, KeyCode::Esc), "the second leaves");
     }
 
     #[test]
     fn selection_stays_in_bounds_and_files_do_not_open() {
         let dir = fixture();
-        let mut app = App::new(dir.path().to_path_buf(), Options::default());
-        settle(&mut app);
+        let mut app = settled(dir.path());
 
+        press(&mut app, KeyCode::Home);
         press(&mut app, KeyCode::Up);
         assert_eq!(app.entries.selected(), Some(0));
         press(&mut app, KeyCode::End);
@@ -534,38 +697,51 @@ mod tests {
         press(&mut app, KeyCode::PageDown);
         assert_eq!(app.entries.selected(), Some(2));
 
-        let before = app.report.clone().unwrap().root.clone();
+        let before = here(&app);
         press(&mut app, KeyCode::Enter);
-        assert_eq!(app.report.as_ref().unwrap().root, before);
+        assert_eq!(here(&app), before);
         assert_eq!(app.notice.as_deref(), Some("loose.txt is a file"));
     }
 
     #[test]
     fn toggles_largest_files_view() {
         let dir = fixture();
-        let mut app = App::new(dir.path().to_path_buf(), Options::default());
-        settle(&mut app);
+        let mut app = settled(dir.path());
+        let scan = Arc::as_ptr(app.live.as_ref().unwrap());
 
         press(&mut app, KeyCode::Char('f'));
-        let screen = render_to_string(90, 12, |frame| draw(frame, &mut app));
-        assert!(screen.contains("Largest files"), "{screen}");
-        assert!(screen.contains("big/nested/b.bin"), "{screen}");
+        let text = screen(&mut app);
+        assert!(text.contains("Largest files"), "{text}");
+        assert!(
+            !text.contains("so far") && !text.contains("only those"),
+            "{text}"
+        );
+        assert!(text.contains("big/nested/b.bin"), "{text}");
         // Enter does nothing in this view.
         press(&mut app, KeyCode::Enter);
-        assert!(app.scan.is_none());
+        assert_eq!(Arc::as_ptr(app.live.as_ref().unwrap()), scan);
+
+        // Each folder has its own list.
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('f'));
+        let text = screen(&mut app);
+        assert!(
+            text.contains("nested/b.bin") && !text.contains("c.bin"),
+            "{text}"
+        );
     }
 
     #[test]
     fn quit_keys_and_missing_root() {
         let dir = fixture();
-        let mut app = App::new(dir.path().to_path_buf(), Options::default());
-        settle(&mut app);
+        let mut app = settled(dir.path());
         assert!(press(&mut app, KeyCode::Char('q')));
         assert!(app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
 
-        let mut missing = App::new(dir.path().join("nope"), Options::default());
-        settle(&mut missing);
-        assert!(missing.report.is_none());
+        let missing = app_at(&dir.path().join("nope"));
+        assert!(missing.folder.is_none());
         assert!(
             missing
                 .notice
@@ -573,15 +749,21 @@ mod tests {
                 .unwrap()
                 .contains("does not exist")
         );
+        assert!(run(dir.path().join("nope"), Options::default()).is_err());
+    }
+
+    fn app_at(path: &Path) -> App {
+        app(path)
     }
 
     #[test]
     fn survives_tiny_terminals() {
         let dir = fixture();
-        let mut app = App::new(dir.path().to_path_buf(), Options::default());
-        settle(&mut app);
+        let mut waiting = app(dir.path());
+        let mut done = settled(dir.path());
         for (w, h) in [(1, 1), (8, 2), (20, 4), (300, 5)] {
-            render_to_string(w, h, |frame| draw(frame, &mut app));
+            render_to_string(w, h, |frame| draw(frame, &mut waiting));
+            render_to_string(w, h, |frame| draw(frame, &mut done));
         }
     }
 
@@ -591,7 +773,8 @@ mod tests {
     #[ignore = "prints a preview, asserts nothing"]
     fn preview_analyze() {
         let dir = fixture();
-        let mut app = App::new(dir.path().to_path_buf(), Options::default());
+        let mut app = app(dir.path());
+        println!("{}", screen(&mut app));
         settle(&mut app);
         println!(
             "{}",

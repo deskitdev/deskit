@@ -48,7 +48,9 @@ crates/core          deskit-core: all logic. No UI, no printing.
 └── src/
     ├── env.rs       Env: home, known locations, the keep list as loaded
     ├── status.rs    system monitoring
-    ├── analyze.rs   disk usage scan (read-only)
+    ├── analyze/     disk usage (read-only)
+    │   ├── mod.rs       scan(): one report when the whole walk is done
+    │   └── live.rs      Live: a scan readable while it runs, for the explorer
     ├── fsutil.rs    size measuring shared by analyze, clean and purge
     ├── held/        shared by every command that removes files
     │   ├── mod.rs       the checked move, hold policy, undo
