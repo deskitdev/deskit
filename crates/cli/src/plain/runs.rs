@@ -11,7 +11,7 @@ use deskit_core::held::{
 };
 use deskit_core::status::Disk;
 
-use super::{Style, columns, plural, squeeze, squeeze_start, tilde};
+use super::{Style, columns, dir_mark, plural, squeeze, squeeze_start, tilde};
 
 const FAILURES_SHOWN: usize = 8;
 
@@ -328,7 +328,7 @@ pub fn render_run(run: &Manifest, home: &Path, now: SystemTime, style: Style) ->
         };
         let mut path = tilde(&item.original, home);
         if item.is_dir {
-            path.push('/');
+            path.push(dir_mark(&path));
         }
         let tail = reason.map_or(String::new(), |reason| format!("  {reason}"));
         // 2 indent + 9 size + 2 + 9 status + 2 = where the path starts.

@@ -85,7 +85,7 @@ pub fn scan(root: &Path, options: &Options) -> Result<Report> {
 /// Like [`scan`], but reports progress and returns [`Error::Cancelled`] soon
 /// after [`Progress::cancel`] is called.
 pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -> Result<Report> {
-    let root = root.canonicalize().map_err(|e| match e.kind() {
+    let root = crate::env::real_path(root).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Error::NotFound(root.to_path_buf()),
         _ => Error::io(format!("cannot open {}", root.display()), e),
     })?;

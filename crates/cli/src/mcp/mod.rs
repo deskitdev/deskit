@@ -214,7 +214,7 @@ mod tests {
     impl Home {
         pub fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().canonicalize().unwrap();
+            let path = deskit_core::env::real_path(dir.path()).unwrap();
             Self { _dir: dir, path }
         }
 
@@ -227,7 +227,15 @@ mod tests {
 
         pub fn server(&self) -> Server {
             let home = self.path.clone();
-            Server::new(Box::new(move || tools::env_for(Env::new(&home))))
+            // The named locations the Linux and Windows rules start from,
+            // which `Env::from_system` would read from the environment.
+            Server::new(Box::new(move || {
+                let env = Env::new(&home)
+                    .with_var("XDG_CACHE_HOME", home.join(".cache"))
+                    .with_var("LOCALAPPDATA", home.join("AppData/Local"))
+                    .with_var("APPDATA", home.join("AppData/Roaming"));
+                tools::env_for(env)
+            }))
         }
     }
 
@@ -339,7 +347,9 @@ mod tests {
     fn every_reply_is_one_line() {
         let home = Home::new();
         home.file("code/web/package.json", 2);
-        home.file("code/web/node_modules/a\nb/index.js", 10);
+        // A name with a line break in it, where the system allows one.
+        let odd = if cfg!(unix) { "a\nb" } else { "a b" };
+        home.file(&format!("code/web/node_modules/{odd}/index.js"), 10);
         let mut server = home.server();
         let request = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",

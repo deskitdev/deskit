@@ -10,7 +10,7 @@ use deskit_core::purge::{Found, Kind, Plan};
 use deskit_core::status::Disk;
 
 use super::clean::recovery;
-use super::{Style, columns, fraction, idle_text, plural, squeeze, squeeze_start, tilde};
+use super::{Style, columns, dir_mark, fraction, idle_text, plural, squeeze, squeeze_start, tilde};
 
 pub struct Context<'a> {
     pub home: &'a Path,
@@ -209,7 +209,7 @@ fn summary(o: &mut String, plan: &Plan, selected: &[&Found], ctx: &Context, styl
 /// been idle at the right edge.
 fn row(o: &mut String, found: &Found, bar: Option<&str>, ctx: &Context, style: Style) {
     let mut path = tilde(&found.path, ctx.home);
-    path.push('/');
+    path.push(dir_mark(&path));
     let idle = idle_text(found.idle_days);
     // 2 indent + 9 size + 2, then the bar and its 2 when there is one.
     let lead = 13 + bar.map_or(0, |_| BAR + 2);

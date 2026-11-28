@@ -184,11 +184,29 @@ pub fn squeeze(text: &str, max: usize) -> String {
 }
 
 /// `/Users/sam/Library/Caches/x` → `~/Library/Caches/x`.
+///
+/// The short form is written with `/` on every system, Windows included,
+/// where shells accept it. A path outside home is shown as the system
+/// writes it.
 pub fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
+        Ok(rest) => format!("~/{}", slashes(rest)),
         Err(_) => path.display().to_string(),
     }
+}
+
+/// A relative path written with `/` between its parts on every system.
+pub fn slashes(path: &Path) -> String {
+    let parts: Vec<_> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    parts.join("/")
+}
+
+/// The separator to end a shown folder path with: whichever it already uses.
+pub fn dir_mark(shown: &str) -> char {
+    if shown.contains('\\') { '\\' } else { '/' }
 }
 
 /// How long a project has gone without activity, from whole days.
@@ -222,7 +240,7 @@ pub fn count(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -317,6 +335,12 @@ mod tests {
             "~/a/b"
         );
         assert_eq!(tilde(Path::new("/tmp/x"), Path::new("/home/sam")), "/tmp/x");
+        assert_eq!(
+            slashes(&Path::new("a").join("b").join("c.txt")),
+            "a/b/c.txt"
+        );
+        assert_eq!(dir_mark("~/a/b"), '/');
+        assert_eq!(dir_mark(r"D:\data\cache"), '\\');
         for (days, text) in [
             (None, "activity unknown"),
             (Some(0), "active today"),

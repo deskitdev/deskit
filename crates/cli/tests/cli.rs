@@ -17,7 +17,7 @@ struct Home {
 impl Home {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().canonicalize().unwrap();
+        let path = deskit_core::env::real_path(dir.path()).unwrap();
         fs::create_dir_all(path.join("tmp")).unwrap();
         Self { _dir: dir, path }
     }

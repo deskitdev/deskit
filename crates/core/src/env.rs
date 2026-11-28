@@ -49,18 +49,18 @@ impl Env {
     /// Where Deskit keeps its own files, following each platform's convention.
     pub fn data_dir(&self) -> PathBuf {
         if cfg!(target_os = "macos") {
-            self.home.join("Library/Application Support/Deskit")
+            below(&self.home, "Library/Application Support/Deskit")
         } else if cfg!(windows) {
             self.vars
                 .get("LOCALAPPDATA")
                 .cloned()
-                .unwrap_or_else(|| self.home.join("AppData/Local"))
+                .unwrap_or_else(|| below(&self.home, "AppData/Local"))
                 .join("Deskit")
         } else {
             self.vars
                 .get("XDG_DATA_HOME")
                 .cloned()
-                .unwrap_or_else(|| self.home.join(".local/share"))
+                .unwrap_or_else(|| below(&self.home, ".local/share"))
                 .join("deskit")
         }
     }
@@ -87,16 +87,16 @@ impl Env {
         let home = std::env::var_os(home_var)
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
-            .and_then(|p| p.canonicalize().ok())
+            .and_then(|p| real_path(&p).ok())
             .ok_or(Error::NoHome)?;
 
         let mut env = Self::new(&home);
         let mut add = |name: &str, path: Option<PathBuf>| {
             // Unusable locations are left out, which disables rules using them.
-            if let Some(path) = path.filter(|p| p.is_absolute()) {
-                if let Ok(path) = path.canonicalize() {
-                    env.vars.insert(name.to_string(), path);
-                }
+            if let Some(path) = path.filter(|p| p.is_absolute())
+                && let Ok(path) = real_path(&path)
+            {
+                env.vars.insert(name.to_string(), path);
             }
         };
         let from_env = |name: &str| std::env::var_os(name).map(PathBuf::from);
@@ -132,15 +132,80 @@ pub(crate) fn depth_below(ancestor: &Path, path: &Path) -> Option<usize> {
     Some(rest.count())
 }
 
+/// Where `path` really is, with links resolved, in the form every other
+/// path in the engine is compared against.
+///
+/// On Windows the system answers with an extended form, `\\?\C:\Users\sam`,
+/// in which `/` is not a separator and which reads badly when shown. A plain
+/// drive path is given back in its ordinary form instead.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let real = path.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(plain) = real.to_str().and_then(strip_extended) {
+        return Ok(PathBuf::from(plain));
+    }
+    Ok(real)
+}
+
+/// `\\?\C:\x` without its prefix, or `None` for anything else, such as a
+/// network path, which has no shorter form that means the same.
+#[cfg(any(windows, test))]
+fn strip_extended(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix(r"\\?\")?;
+    let bytes = rest.as_bytes();
+    let drive =
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\';
+    drive.then_some(rest)
+}
+
+/// `base` joined with a `/`-separated relative path, one name at a time, so
+/// the result has only real separators whatever form `base` is in.
+pub(crate) fn below(base: &Path, relative: &str) -> PathBuf {
+    relative
+        .split('/')
+        .fold(base.to_path_buf(), |path, name| path.join(name))
+}
+
+/// A Unix-style path for a test, made absolute on Windows as well.
+#[cfg(test)]
+pub(crate) fn abs(text: &str) -> PathBuf {
+    if cfg!(windows) && text.starts_with('/') {
+        PathBuf::from(format!("C:{text}"))
+    } else {
+        PathBuf::from(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn extended_windows_paths_lose_their_prefix_only_when_plain() {
+        assert_eq!(strip_extended(r"\\?\C:\Users\sam"), Some(r"C:\Users\sam"));
+        assert_eq!(strip_extended(r"\\?\d:\"), Some(r"d:\"));
+        for kept in [
+            r"\\?\UNC\server\share",
+            r"C:\Users\sam",
+            r"\\?\C:",
+            "/home/sam",
+            "",
+        ] {
+            assert_eq!(strip_extended(kept), None, "{kept}");
+        }
+        assert_eq!(
+            below(Path::new("/home/sam"), "Library/Application Support"),
+            Path::new("/home/sam")
+                .join("Library")
+                .join("Application Support")
+        );
+    }
+
+    #[test]
     fn keep_list_covers_the_entry_what_is_inside_it_and_what_contains_it() {
-        let env = Env::new("/home/sam").with_keep([
-            PathBuf::from("/home/sam/.cache/models"),
-            PathBuf::from("/home/sam/Library/Caches/com.example.app/data.db"),
+        let env = Env::new(abs("/home/sam")).with_keep([
+            abs("/home/sam/.cache/models"),
+            abs("/home/sam/Library/Caches/com.example.app/data.db"),
         ]);
         for (path, reason) in [
             ("/home/sam/.cache/models", Some("on your keep list")),
@@ -163,11 +228,11 @@ mod tests {
             ("/home/sam/Library/Caches/com.example.app/blob", None),
             ("/home/sam/Library/Caches/com.example.app2", None),
         ] {
-            assert_eq!(env.kept(Path::new(path)), reason, "{path}");
+            assert_eq!(env.kept(&abs(path)), reason, "{path}");
         }
         assert!(
-            Env::new("/home/sam")
-                .kept(Path::new("/home/sam/.cache/models"))
+            Env::new(abs("/home/sam"))
+                .kept(&abs("/home/sam/.cache/models"))
                 .is_none()
         );
     }

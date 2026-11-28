@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 pub use self::keep::{KeepList, full_path};
 pub use self::store::{HOLD_PERIOD, HeldItem, ItemStatus, Manifest, Released, RunState, Store};
 use crate::clean::guard::Guard;
-use crate::env::Env;
+use crate::env::{Env, real_path};
 use crate::{Error, Result};
 
 /// What removing something costs the person it belongs to.
@@ -195,9 +195,8 @@ pub(crate) fn unmoved(path: &Path) -> std::result::Result<(), String> {
     // The folders above must be exactly what they were when planned. If one
     // has been swapped for a link, the path now points somewhere else.
     let parent = path.parent().ok_or("has no parent folder")?;
-    let real_parent = parent
-        .canonicalize()
-        .map_err(|_| "its location could not be verified".to_string())?;
+    let real_parent =
+        real_path(parent).map_err(|_| "its location could not be verified".to_string())?;
     if real_parent != parent {
         return Err("its location changed since the preview".into());
     }
@@ -359,7 +358,7 @@ mod tests {
     impl Home {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().canonicalize().unwrap();
+            let path = real_path(dir.path()).unwrap();
             Self { _dir: dir, path }
         }
 
