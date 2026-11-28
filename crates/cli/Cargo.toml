@@ -1,0 +1,28 @@
+[package]
+name = "deskit"
+description = "Clean, analyze and monitor your computer from the terminal, on macOS, Windows and Linux."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "dkit"
+path = "src/main.rs"
+
+[dependencies]
+deskit-core.workspace = true
+
+anyhow.workspace = true
+clap.workspace = true
+ratatui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

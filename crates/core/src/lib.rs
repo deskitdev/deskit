@@ -1,0 +1,19 @@
+//! Engine behind Deskit.
+//!
+//! Everything here is UI-free: the CLI, the MCP server and the desktop app all
+//! call into this crate and render the returned data themselves. Every public
+//! result type implements `serde::Serialize` so it can be emitted as JSON
+//! unchanged.
+
+pub mod analyze;
+pub mod clean;
+pub mod env;
+pub mod error;
+pub mod format;
+mod fsutil;
+pub mod held;
+pub mod purge;
+pub mod status;
+
+pub use env::Env;
+pub use error::{Error, Result};

@@ -1,0 +1,26 @@
+# Deskit documentation
+
+Deskit is a toolkit for keeping your computer clean and fast. It works on macOS, Windows and Linux. This folder documents the `dkit` command-line tool; a desktop app is coming soon.
+
+## Commands
+
+One page per command, in [`commands/`](commands).
+
+| Page | Command | What it does |
+|---|---|---|
+| [System status](commands/status.md) | `dkit status` | Live view of CPU, memory, disks, network and processes |
+| [Disk analyzer](commands/analyze.md) | `dkit analyze` | Shows what is using space, folder by folder |
+| [Clean](commands/clean.md) | `dkit clean` | Removes caches, logs and leftovers, with review and undo |
+| [Purge](commands/purge.md) | `dkit purge` | Removes build folders from projects you have not touched lately |
+| [Keep list](commands/keep.md) | `dkit keep` | Your own list of what must never be removed |
+| [Undo, history and release](commands/undo.md) | `dkit undo`, `dkit history`, `dkit release` | Puts cleaned items back, shows past runs, frees held space |
+
+## Guides
+
+- [AI assistants (MCP)](mcp.md): let an assistant look, preview, clean and undo for you
+- [Scripts and AI agents](automation.md): JSON output, exit codes, what needs a go-ahead, and the agent skill
+- [Plan](plan.md): what is done, what comes next
+
+## Status of this project
+
+Early. Every feature here has been run on macOS. The Windows and Linux code paths and cleanup rules exist and pass the test suite, but have not yet been exercised on real machines. Treat them as untested.

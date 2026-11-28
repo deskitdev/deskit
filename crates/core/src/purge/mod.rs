@@ -1,0 +1,753 @@
+//! Project cleanup: build and dependency folders inside the user's projects.
+//!
+//! These live next to source code, often under Documents or Desktop, which
+//! [`clean`](crate::clean) may never touch. So purge has limits of its own,
+//! built the other way round: instead of trusting a location, it only ever
+//! takes a folder with a known name that still has the files proving what it
+//! is, such as `node_modules` beside a `package.json`.
+//!
+//! [`plan`] only reads. [`execute`] checks every folder again at the moment
+//! it is moved, then hands it to the same holding store a clean uses, so
+//! undo, history and release work the same way.
+
+mod kinds;
+mod location;
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::Serialize;
+
+pub use self::kinds::{KINDS, Kind};
+use self::location::SYSTEM_TOP;
+pub(crate) use self::location::location;
+use crate::env::Env;
+use crate::fsutil::measure;
+use crate::held::{Hold, Outcome, Recovery, Store, Target, execute_checked, unmoved};
+use crate::{Error, Result};
+
+/// Touched by the file manager when a folder is merely looked at.
+const NOT_ACTIVITY: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
+
+/// Files git rewrites when the project is worked on.
+const GIT_ACTIVITY: &[&str] = &[".git/index", ".git/HEAD", ".git/logs/HEAD"];
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Only folders of projects with no activity for this many days are
+    /// selected. 0 selects everything found.
+    pub min_idle_days: u32,
+    /// How many folder levels below each starting folder to look.
+    pub max_depth: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            min_idle_days: 30,
+            max_depth: 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Plan {
+    /// The folders that were searched.
+    pub roots: Vec<PathBuf>,
+    pub min_idle_days: u32,
+    /// Space freed by the selected folders.
+    pub total_bytes: u64,
+    /// Number of selected folders.
+    pub item_count: u64,
+    /// Largest first, including folders of active projects, which are listed
+    /// but not selected.
+    pub found: Vec<Found>,
+    /// Recognised folders that were left alone, and why.
+    pub skipped: Vec<Skipped>,
+    /// Folders that could not be opened, so anything in them is missing.
+    pub unreadable: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Found {
+    /// A [`Kind::id`].
+    pub kind: &'static str,
+    pub name: &'static str,
+    pub path: PathBuf,
+    /// The folder the build folder belongs to.
+    pub project: PathBuf,
+    pub recovery: Recovery,
+    pub bytes: u64,
+    pub file_count: u64,
+    /// Whole days since anything in the project last changed. `None` when
+    /// that could not be worked out.
+    pub idle_days: Option<u64>,
+    /// False when the project was active too recently.
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Skipped {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+impl Found {
+    pub fn target(&self) -> Target {
+        Target {
+            rule_id: self.kind.to_string(),
+            path: self.path.clone(),
+            bytes: self.bytes,
+            is_dir: true,
+            recovery: self.recovery,
+        }
+    }
+}
+
+impl Plan {
+    /// The selected folders, ready to hand to [`execute`].
+    pub fn selected_targets(&self) -> Vec<Target> {
+        self.found
+            .iter()
+            .filter(|found| found.selected)
+            .map(Found::target)
+            .collect()
+    }
+
+    /// Bytes of the selected folders that `hold` would free at once, and
+    /// bytes it would keep for undo.
+    pub fn split(&self, hold: Hold) -> (u64, u64) {
+        let (mut freed, mut held) = (0, 0);
+        for found in self.found.iter().filter(|found| found.selected) {
+            if hold.holds(found.recovery) {
+                held += found.bytes;
+            } else {
+                freed += found.bytes;
+            }
+        }
+        (freed, held)
+    }
+}
+
+/// Finds build folders under `roots`. Nothing is modified.
+///
+/// `now` is passed in so the idle limit can be tested.
+pub fn plan(roots: &[PathBuf], env: &Env, options: &Options, now: SystemTime) -> Result<Plan> {
+    plan_with_progress(roots, env, options, now, &mut |_| {})
+}
+
+/// Like [`plan`], calling `on_dir` with each folder as it is searched so a UI
+/// can say where the scan is.
+pub fn plan_with_progress(
+    roots: &[PathBuf],
+    env: &Env,
+    options: &Options,
+    now: SystemTime,
+    on_dir: &mut dyn FnMut(&Path),
+) -> Result<Plan> {
+    let mut real_roots = Vec::new();
+    for root in roots {
+        let real = root
+            .canonicalize()
+            .map_err(|_| Error::NotFound(root.clone()))?;
+        if !real.is_dir() {
+            return Err(Error::NotADirectory(root.clone()));
+        }
+        if !real.starts_with(env.home()) {
+            return Err(Error::OutsideHome(root.clone()));
+        }
+        if !real_roots.contains(&real) {
+            real_roots.push(real);
+        }
+    }
+
+    let mut plan = Plan {
+        roots: real_roots.clone(),
+        min_idle_days: options.min_idle_days,
+        total_bytes: 0,
+        item_count: 0,
+        found: Vec::new(),
+        skipped: Vec::new(),
+        unreadable: Vec::new(),
+    };
+    // One starting folder may sit inside another.
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+
+    for root in &real_roots {
+        let mut pending = vec![(root.clone(), 0usize)];
+        while let Some((dir, depth)) = pending.pop() {
+            on_dir(&dir);
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        plan.unreadable.push(dir);
+                    }
+                    continue;
+                }
+            };
+            for entry in entries.flatten() {
+                // `file_type` does not follow links, so a linked folder is
+                // neither taken nor entered.
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let path = entry.path();
+
+                if let Some(kind) = Kind::named(&name) {
+                    // Never entered, whether or not it qualifies: what is
+                    // inside a build folder belongs to that folder.
+                    if kind.matches(&path) && seen.insert(path.clone()) {
+                        consider(&mut plan, kind, path, env, options, now);
+                    }
+                    continue;
+                }
+                let system = dir == env.home() && SYSTEM_TOP.contains(&name.as_ref());
+                if name.starts_with('.') || system || depth >= options.max_depth {
+                    continue;
+                }
+                pending.push((path, depth + 1));
+            }
+        }
+    }
+
+    plan.found
+        .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    plan.skipped.sort_by(|a, b| a.path.cmp(&b.path));
+    plan.unreadable.sort();
+    for found in plan.found.iter().filter(|found| found.selected) {
+        plan.total_bytes += found.bytes;
+        plan.item_count += 1;
+    }
+    Ok(plan)
+}
+
+/// Adds a recognised folder to the plan, as found or as skipped.
+fn consider(
+    plan: &mut Plan,
+    kind: &'static Kind,
+    path: PathBuf,
+    env: &Env,
+    options: &Options,
+    now: SystemTime,
+) {
+    let refused = location(env, &path).err().or_else(|| env.kept(&path));
+    if let Some(reason) = refused {
+        plan.skipped.push(Skipped {
+            path,
+            reason: reason.to_string(),
+        });
+        return;
+    }
+    let Some(project) = path.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let measured = measure(&path);
+    let idle_days = last_active(&project, measured.newest)
+        // A build that is running writes files newer than `now`, which was
+        // read before the scan. That is activity, not an unknown.
+        .map(|active| now.duration_since(active).unwrap_or_default())
+        .map(|idle| idle.as_secs() / 86_400);
+    let selected = options.min_idle_days == 0
+        || idle_days.is_some_and(|days| days >= u64::from(options.min_idle_days));
+    plan.found.push(Found {
+        kind: kind.id,
+        name: kind.name,
+        path,
+        project,
+        recovery: kind.recovery,
+        bytes: measured.bytes,
+        file_count: measured.file_count,
+        idle_days,
+        selected,
+    });
+}
+
+/// When `project` was last worked on, as far as can be told cheaply: the
+/// newest of its top-level entries, git's bookkeeping, and the last build or
+/// install (`built`, the newest file in the build folder itself).
+fn last_active(project: &Path, built: Option<SystemTime>) -> Option<SystemTime> {
+    let modified = |path: &Path| {
+        path.symlink_metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    let mut newest = built;
+    if let Ok(entries) = fs::read_dir(project) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if Kind::named(&name).is_some() || NOT_ACTIVITY.contains(&name.as_ref()) {
+                continue;
+            }
+            newest = newest.max(modified(&entry.path()));
+        }
+    }
+    for file in GIT_ACTIVITY {
+        newest = newest.max(modified(&project.join(file)));
+    }
+    newest
+}
+
+/// Moves `targets` into a new run in `store`, holding or freeing each as
+/// `hold` says. Every folder is checked again first: it must still be where
+/// a build folder can be, still be what its name says, and not be on the
+/// keep list.
+pub fn execute(
+    targets: &[Target],
+    env: &Env,
+    store: &Store,
+    hold: Hold,
+    now: SystemTime,
+) -> Result<Outcome> {
+    execute_checked(targets, store, hold, now, &|path| {
+        unmoved(path)?;
+        location(env, path)?;
+        let kind = path
+            .file_name()
+            .and_then(|name| Kind::named(&name.to_string_lossy()))
+            .ok_or("not a known build folder")?;
+        if !kind.matches(path) {
+            return Err("no longer looks like a build folder".into());
+        }
+        env.kept(path).map_or(Ok(()), |reason| Err(reason.into()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::held::{RunState, restore};
+
+    const DAY: Duration = Duration::from_secs(86_400);
+
+    struct Home {
+        _dir: tempfile::TempDir,
+        path: PathBuf,
+    }
+
+    impl Home {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().canonicalize().unwrap();
+            Self { _dir: dir, path }
+        }
+
+        fn file(&self, relative: &str, len: usize) -> PathBuf {
+            let path = self.path.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, vec![1u8; len]).unwrap();
+            path
+        }
+
+        /// A Node project with installed packages.
+        fn node_project(&self, relative: &str, len: usize) -> PathBuf {
+            self.file(&format!("{relative}/package.json"), 2);
+            self.file(&format!("{relative}/node_modules/pkg/index.js"), len);
+            self.path.join(relative).join("node_modules")
+        }
+
+        fn env(&self) -> Env {
+            Env::new(&self.path)
+        }
+
+        fn store(&self) -> Store {
+            Store::for_env(&self.env())
+        }
+
+        fn plan(&self, options: &Options, now: SystemTime) -> Plan {
+            plan(std::slice::from_ref(&self.path), &self.env(), options, now).unwrap()
+        }
+
+        /// Everything found, selected or not.
+        fn everything(&self) -> Plan {
+            let options = Options {
+                min_idle_days: 0,
+                ..Options::default()
+            };
+            self.plan(&options, SystemTime::now())
+        }
+    }
+
+    fn paths(home: &Home, plan: &Plan) -> Vec<String> {
+        let mut paths: Vec<String> = plan.found.iter().map(|f| relative(home, &f.path)).collect();
+        paths.sort();
+        paths
+    }
+
+    fn relative(home: &Home, path: &Path) -> String {
+        path.strip_prefix(&home.path)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
+    #[test]
+    fn finds_each_kind_only_with_its_evidence() {
+        let home = Home::new();
+        home.node_project("code/web", 5_000);
+        home.file("code/tool/Cargo.toml", 2);
+        home.file("code/tool/target/CACHEDIR.TAG", 2);
+        home.file("code/tool/target/debug/tool", 9_000);
+        home.file("code/api/.venv/pyvenv.cfg", 2);
+        home.file("code/api/.pytest_cache/CACHEDIR.TAG", 2);
+        home.file("code/api/.ruff_cache/CACHEDIR.TAG", 2);
+        home.file("code/shop/composer.json", 2);
+        home.file("code/shop/vendor/autoload.php", 2);
+        home.file("code/shop/vendor/composer/installed.json", 2);
+        home.file("code/web/.next/build-manifest.json", 2);
+        home.file("code/web/.turbo/cache/x", 2);
+        // Near misses: the right name without the evidence.
+        home.file("notes/node_modules/readme.txt", 2);
+        home.file("docs/target/report.pdf", 2);
+        home.file("code/other/Cargo.toml", 2);
+        home.file("code/other/target/notes.txt", 2);
+        home.file("go/app/vendor/modules.txt", 2);
+        home.file("go/app/composer.json", 2);
+        home.file("misc/.venv/readme", 2);
+        home.file("misc/.next/x", 2);
+        let before = listing(&home);
+
+        let plan = home.everything();
+
+        assert_eq!(
+            paths(&home, &plan),
+            [
+                "code/api/.pytest_cache",
+                "code/api/.ruff_cache",
+                "code/api/.venv",
+                "code/shop/vendor",
+                "code/tool/target",
+                "code/web/.next",
+                "code/web/.turbo",
+                "code/web/node_modules",
+            ]
+        );
+        assert!(plan.skipped.is_empty() && plan.unreadable.is_empty());
+        let target = &plan.found[0];
+        assert_eq!(
+            (target.kind, target.name),
+            ("rust-target", "Rust build output")
+        );
+        assert_eq!(target.project, home.path.join("code/tool"));
+        assert_eq!((target.file_count, target.recovery), (2, Recovery::Slow));
+        assert_eq!(plan.item_count, 8);
+        assert_eq!(
+            plan.total_bytes,
+            plan.found.iter().map(|f| f.bytes).sum::<u64>()
+        );
+        assert_eq!(listing(&home), before);
+    }
+
+    fn listing(home: &Home) -> Vec<PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                out.push(path.clone());
+                if path.symlink_metadata().unwrap().is_dir() {
+                    walk(&path, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&home.path, &mut out);
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn never_looks_inside_build_hidden_or_system_folders() {
+        let home = Home::new();
+        home.node_project("code/web", 100);
+        // A dependency with dependencies of its own, and a project vendored
+        // inside a build folder.
+        home.file("code/web/node_modules/pkg/package.json", 2);
+        home.file("code/web/node_modules/pkg/node_modules/dep/x.js", 2);
+        home.node_project("code/tool/target/package", 2);
+        home.node_project(".config/app", 2);
+        home.node_project("Library/Application Support/Editor/extensions/x", 2);
+        home.node_project("AppData/Roaming/Editor/x", 2);
+        // A build folder directly in home has no project folder around it.
+        home.file("package.json", 2);
+        home.file("node_modules/pkg/x.js", 2);
+
+        let plan = home.everything();
+
+        assert_eq!(paths(&home, &plan), ["code/web/node_modules"]);
+        let skipped: Vec<(String, &str)> = plan
+            .skipped
+            .iter()
+            .map(|s| (relative(&home, &s.path), s.reason.as_str()))
+            .collect();
+        assert_eq!(
+            skipped,
+            [(
+                "node_modules".to_string(),
+                "too close to the top of your home folder"
+            )]
+        );
+    }
+
+    #[test]
+    fn only_idle_projects_are_selected() {
+        let home = Home::new();
+        let now = SystemTime::now();
+        let age = |path: &Path, days: u32| {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(now - DAY * days)
+                .unwrap();
+        };
+        // Old all the way through.
+        let old = home.node_project("code/old", 40_000);
+        age(&old.join("pkg/index.js"), 90);
+        age(&home.path.join("code/old/package.json"), 100);
+        // Installed long ago, but a source file changed last week.
+        let edited = home.node_project("code/edited", 30_000);
+        age(&edited.join("pkg/index.js"), 90);
+        age(&home.path.join("code/edited/package.json"), 90);
+        age(&home.file("code/edited/main.js", 2), 7);
+        // Source untouched for months, but built yesterday.
+        let built = home.node_project("code/built", 20_000);
+        age(&built.join("pkg/index.js"), 1);
+        age(&home.path.join("code/built/package.json"), 90);
+        // Old, with a commit two days ago.
+        let committed = home.node_project("code/committed", 10_000);
+        age(&committed.join("pkg/index.js"), 90);
+        age(&home.path.join("code/committed/package.json"), 90);
+        age(&home.file("code/committed/.git/index", 2), 2);
+        // Folder timestamps are "now" for all of these, which must not count
+        // against the old project: age its folders too.
+        for dir in [
+            "code/old",
+            "code/old/node_modules",
+            "code/old/node_modules/pkg",
+        ] {
+            fs::File::open(home.path.join(dir))
+                .unwrap()
+                .set_modified(now - DAY * 90)
+                .unwrap();
+        }
+
+        // Git's own folder was just created; only its files show the commit.
+        fs::File::open(home.path.join("code/committed/.git"))
+            .unwrap()
+            .set_modified(now - DAY * 90)
+            .unwrap();
+
+        let plan = home.plan(&Options::default(), SystemTime::now());
+
+        let state: Vec<(String, Option<u64>, bool)> = plan
+            .found
+            .iter()
+            .map(|f| (relative(&home, &f.project), f.idle_days, f.selected))
+            .collect();
+        assert_eq!(
+            state,
+            [
+                ("code/old".to_string(), Some(90), true),
+                ("code/edited".to_string(), Some(7), false),
+                ("code/built".to_string(), Some(1), false),
+                ("code/committed".to_string(), Some(2), false),
+            ]
+        );
+        assert_eq!(
+            (plan.item_count, plan.total_bytes),
+            (1, plan.found[0].bytes)
+        );
+        assert_eq!(plan.selected_targets().len(), 1);
+        assert_eq!(plan.split(Hold::Costly), (0, plan.found[0].bytes));
+
+        // With no idle limit everything is selected.
+        assert_eq!(home.everything().item_count, 4);
+
+        // Files changed after the scan began count as activity today.
+        let earlier = now - DAY;
+        let plan = home.plan(&Options::default(), earlier);
+        assert!(plan.found.iter().any(|f| f.idle_days == Some(0)));
+        assert!(plan.found.iter().all(|f| f.idle_days.is_some()));
+    }
+
+    #[test]
+    fn the_keep_list_and_depth_limit_are_respected() {
+        let home = Home::new();
+        home.node_project("code/kept", 100);
+        home.node_project("code/a/b/c/deep", 100);
+        let env = home.env().with_keep([home.path.join("code/kept")]);
+        let options = Options {
+            min_idle_days: 0,
+            max_depth: 4,
+        };
+
+        let plan = plan(
+            std::slice::from_ref(&home.path),
+            &env,
+            &options,
+            SystemTime::now(),
+        )
+        .unwrap();
+
+        assert!(plan.found.is_empty());
+        assert_eq!(plan.skipped.len(), 1);
+        assert_eq!(plan.skipped[0].reason, "on your keep list");
+        let deeper = Options {
+            max_depth: 5,
+            ..options
+        };
+        let plan = super::plan(
+            std::slice::from_ref(&home.path),
+            &env,
+            &deeper,
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert_eq!(paths(&home, &plan), ["code/a/b/c/deep/node_modules"]);
+    }
+
+    #[test]
+    fn starting_folders_must_exist_inside_home() {
+        let home = Home::new();
+        let elsewhere = Home::new();
+        home.file("code/file.txt", 2);
+        home.node_project("code/web", 100);
+        let run =
+            |root: PathBuf| plan(&[root], &home.env(), &Options::default(), SystemTime::now());
+        assert!(matches!(
+            run(home.path.join("missing")),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            run(home.path.join("code/file.txt")),
+            Err(Error::NotADirectory(_))
+        ));
+        assert!(matches!(
+            run(elsewhere.path.clone()),
+            Err(Error::OutsideHome(_))
+        ));
+
+        // Overlapping starting folders find each folder once.
+        let roots = [home.path.join("code"), home.path.clone()];
+        let options = Options {
+            min_idle_days: 0,
+            ..Options::default()
+        };
+        let plan = plan(&roots, &home.env(), &options, SystemTime::now()).unwrap();
+        assert_eq!(plan.found.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_folders_are_neither_taken_nor_entered() {
+        use std::os::unix::fs::symlink;
+
+        let home = Home::new();
+        let real = home.node_project("code/web", 100);
+        home.file("code/linked/package.json", 2);
+        symlink(&real, home.path.join("code/linked/node_modules")).unwrap();
+        symlink(home.path.join("code"), home.path.join("shortcut")).unwrap();
+
+        assert_eq!(paths(&home, &home.everything()), ["code/web/node_modules"]);
+    }
+
+    #[test]
+    fn purge_holds_a_folder_and_undo_returns_it_even_under_documents() {
+        let home = Home::new();
+        let modules = home.node_project("Documents/work/site", 4_000);
+        let source = home.file("Documents/work/site/index.js", 10);
+        let plan = home.everything();
+        let now = SystemTime::now();
+
+        let outcome = execute(
+            &plan.selected_targets(),
+            &home.env(),
+            &home.store(),
+            Hold::Costly,
+            now,
+        )
+        .unwrap();
+
+        assert_eq!((outcome.moved_count, outcome.held_count), (1, 1));
+        assert!(outcome.failed.is_empty());
+        assert!(!modules.exists() && source.exists());
+        let id = outcome.run_id.unwrap();
+        assert_eq!(home.store().load(&id).unwrap().state, RunState::Held);
+
+        let restored = restore(Some(&id), &home.env(), &home.store()).unwrap();
+        assert_eq!(restored.restored_count, 1);
+        assert!(restored.kept.is_empty());
+        assert!(modules.join("pkg/index.js").exists());
+    }
+
+    #[test]
+    fn execute_checks_again_and_refuses_what_no_longer_qualifies() {
+        let home = Home::new();
+        let gone = home.node_project("code/changed", 100);
+        home.node_project("code/kept", 100);
+        home.node_project("code/fine", 100);
+        let thesis = home.file("Documents/thesis/chapter.txt", 100);
+        home.file("code/plain/src/main.rs", 100);
+        let mut found = home.everything().selected_targets();
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        let forged = |relative: &str| Target {
+            rule_id: "node-modules".into(),
+            path: home.path.join(relative),
+            bytes: 1,
+            is_dir: true,
+            recovery: Recovery::Automatic,
+        };
+        let mut targets = vec![
+            forged("Documents/thesis"),
+            forged("code/plain/src"),
+            forged("code/fine/node_modules/pkg"),
+        ];
+        targets.extend(found);
+        // Since the preview: one project lost its package.json, and another
+        // was put on the keep list.
+        fs::remove_file(home.path.join("code/changed/package.json")).unwrap();
+        let env = home.env().with_keep([home.path.join("code/kept")]);
+
+        let outcome = execute(
+            &targets,
+            &env,
+            &home.store(),
+            Hold::Nothing,
+            SystemTime::now(),
+        )
+        .unwrap();
+
+        let failed: Vec<(String, &str)> = outcome
+            .failed
+            .iter()
+            .map(|f| (relative(&home, &f.path), f.reason.as_str()))
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                ("Documents/thesis".to_string(), "not a known build folder"),
+                ("code/plain/src".to_string(), "not a known build folder"),
+                (
+                    "code/fine/node_modules/pkg".to_string(),
+                    "not a known build folder"
+                ),
+                (
+                    "code/changed/node_modules".to_string(),
+                    "no longer looks like a build folder"
+                ),
+                ("code/kept/node_modules".to_string(), "on your keep list"),
+            ]
+        );
+        assert_eq!(outcome.moved_count, 1);
+        assert!(gone.exists() && thesis.exists());
+        assert!(home.path.join("code/kept/node_modules").exists());
+        assert!(home.path.join("code/plain/src/main.rs").exists());
+        assert!(!home.path.join("code/fine/node_modules").exists());
+    }
+}

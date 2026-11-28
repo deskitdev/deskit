@@ -1,0 +1,73 @@
+use std::path::PathBuf;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("path does not exist: {0}")]
+    NotFound(PathBuf),
+
+    #[error("not a directory: {0}")]
+    NotADirectory(PathBuf),
+
+    #[error("purge only looks inside your home folder, and this is outside it: {0}")]
+    OutsideHome(PathBuf),
+
+    #[error("cannot find your home folder")]
+    NoHome,
+
+    #[error("invalid cleanup rules: {0}")]
+    InvalidRules(String),
+
+    #[error("no cleanup rule named `{0}`; run `dkit clean --rules` to list them")]
+    UnknownRule(String),
+
+    #[error("no clean run named `{0}`; run `dkit history` to list them")]
+    UnknownRun(String),
+
+    #[error("nothing to undo: no earlier clean is still being held")]
+    NothingToUndo,
+
+    #[error(
+        "run `{run}` is not holding anything at {}, so nothing was put back; \
+         `dkit history {run}` lists what it holds", path.display()
+    )]
+    NotHeld { run: String, path: PathBuf },
+
+    #[error("run `{0}` was already {1}, so there is nothing left to act on")]
+    RunFinished(String, &'static str),
+
+    #[error("the record of run `{0}` is damaged: {1}")]
+    DamagedRecord(String, String),
+
+    #[error(
+        "line {line} of your keep list is not a full path, so nothing was changed; \
+         fix or remove that line in {}", file.display()
+    )]
+    InvalidKeepList { file: PathBuf, line: usize },
+
+    #[error("cannot work out the full path of `{}`; give it without `..`", .0.display())]
+    InvalidKeepPath(PathBuf),
+
+    #[error("scan cancelled")]
+    Cancelled,
+
+    #[error("cannot read system information: {0}")]
+    System(#[from] sysinfo::Error),
+
+    #[error("{context}: {source}")]
+    Io {
+        context: String,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+impl Error {
+    pub(crate) fn io(context: impl Into<String>, source: std::io::Error) -> Self {
+        Self::Io {
+            context: context.into(),
+            source,
+        }
+    }
+}

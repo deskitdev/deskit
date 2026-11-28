@@ -1,0 +1,141 @@
+# Deskit cleanup rules for Linux. See macos.toml for the format.
+
+[[rule]]
+id = "app-caches"
+name = "App caches"
+description = "Files apps keep to start faster. They are rebuilt when needed."
+category = "caches"
+recovery = "automatic"
+paths = ["{XDG_CACHE_HOME}/*"]
+# Covered by their own rules below because they are costly to rebuild.
+exclude = [
+    "{XDG_CACHE_HOME}/JetBrains",
+    "{XDG_CACHE_HOME}/ms-playwright",
+    "{XDG_CACHE_HOME}/huggingface",
+]
+
+[[rule]]
+id = "ide-caches"
+name = "JetBrains IDE caches"
+description = "Indexes and caches for JetBrains IDEs. Each project is re-indexed when next opened."
+category = "developer"
+recovery = "slow"
+paths = ["{XDG_CACHE_HOME}/JetBrains/*"]
+default = false
+
+[[rule]]
+id = "playwright-browsers"
+name = "Playwright browsers"
+description = "Browser builds downloaded for Playwright tests."
+category = "developer"
+recovery = "download"
+paths = ["{XDG_CACHE_HOME}/ms-playwright/*"]
+default = false
+
+[[rule]]
+id = "npm-cache"
+name = "npm download cache"
+description = "Packages npm has downloaded. They are fetched again when needed."
+category = "developer"
+recovery = "download"
+paths = ["~/.npm/_cacache"]
+
+# Apps built on Chromium keep web caches inside their own data folder. Only
+# these exact folder names are reachable there; the engine refuses any other.
+default = false
+[[rule]]
+id = "desktop-app-caches"
+name = "Desktop app caches"
+description = "Web caches of apps such as editors and chat clients. Apps that are running are left alone."
+category = "caches"
+recovery = "automatic"
+paths = [
+    "~/.config/*/Cache",
+    "~/.config/*/Code Cache",
+    "~/.config/*/GPUCache",
+    "~/.config/*/GPUPersistentCache",
+    "~/.config/*/DawnWebGPUCache",
+    "~/.config/*/DawnGraphiteCache",
+    "~/.config/*/GraphiteDawnCache",
+    "~/.config/*/component_crx_cache",
+    "~/.config/*/extensions_crx_cache",
+]
+idle_minutes = 15
+
+[[rule]]
+id = "editor-caches"
+name = "Code editor caches"
+description = "Compiled script caches and downloaded extension packages of VS Code and editors based on it."
+category = "developer"
+recovery = "automatic"
+paths = [
+    "~/.config/*/CachedData",
+    "~/.config/*/CachedExtensionVSIXs",
+    "~/.config/*/CachedProfilesData",
+]
+idle_minutes = 15
+
+[[rule]]
+id = "desktop-app-logs"
+name = "Desktop app logs"
+description = "Log folders that apps keep inside their own data folder."
+category = "logs"
+recovery = "automatic"
+paths = [
+    "~/.config/*/logs",
+]
+idle_minutes = 15
+
+[[rule]]
+id = "bun-cache"
+name = "Bun package cache"
+description = "Packages Bun has downloaded. They are fetched again when needed."
+category = "developer"
+recovery = "download"
+paths = ["~/.bun/install/cache"]
+default = false
+
+[[rule]]
+id = "go-modules"
+name = "Go module downloads"
+description = "Source of Go dependencies. The next build downloads what it needs."
+category = "developer"
+recovery = "download"
+paths = ["~/go/pkg/mod"]
+default = false
+
+[[rule]]
+id = "model-downloads"
+name = "AI model downloads"
+description = "Models and datasets fetched through Hugging Face. They can be very large to download again."
+category = "developer"
+recovery = "download"
+paths = ["{XDG_CACHE_HOME}/huggingface"]
+default = false
+
+[[rule]]
+id = "cargo-cache"
+name = "Cargo download cache"
+description = "Compressed crate downloads. Cargo fetches them again when needed."
+category = "developer"
+recovery = "download"
+paths = ["~/.cargo/registry/cache/*"]
+default = false
+
+[[rule]]
+id = "gradle-cache"
+name = "Gradle cache"
+description = "Downloaded dependencies and build caches. The next build is slower."
+category = "developer"
+recovery = "download"
+paths = ["~/.gradle/caches/*"]
+default = false
+
+[[rule]]
+id = "trash"
+name = "Trash"
+description = "Everything in the Trash. This cannot be undone."
+category = "trash"
+recovery = "never"
+paths = ["~/.local/share/Trash/files/*", "~/.local/share/Trash/info/*"]
+default = false

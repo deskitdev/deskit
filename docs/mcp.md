@@ -1,0 +1,82 @@
+# AI assistants (MCP)
+
+`dkit mcp` lets an AI assistant use Deskit for you. You say "my disk is full, what can go?" and the assistant looks, shows you what it found, and removes it once you agree.
+
+It works with any assistant that supports the [Model Context Protocol](https://modelcontextprotocol.io), such as Claude Code and Claude Desktop.
+
+## Set it up
+
+The assistant starts Deskit itself; you only tell it the command.
+
+Claude Code:
+
+```sh
+claude mcp add deskit -- dkit mcp
+```
+
+Claude Desktop and other clients that use a JSON settings file:
+
+```json
+{
+  "mcpServers": {
+    "deskit": { "command": "dkit", "args": ["mcp"] }
+  }
+}
+```
+
+If `dkit` is not on your `PATH`, give its full path instead, for example `/Users/sam/code/deskit/target/release/dkit`.
+
+Nothing is sent anywhere by Deskit. The server runs on your machine and talks only to the assistant that started it. What the assistant reads (folder names, sizes, process names) becomes part of your conversation with it.
+
+## What an assistant can do
+
+| Tool | What it does | Changes files |
+|---|---|---|
+| `status` | CPU, memory, disks, network, busiest processes | No |
+| `analyze` | What is using space in a folder | No |
+| `rules` | What Deskit can remove, and what each costs | No |
+| `clean_preview` | What a clean would remove | No |
+| `clean` | Carries out a clean that was previewed | Yes |
+| `purge_preview` | Build folders in old projects | No |
+| `purge` | Carries out a purge that was previewed | Yes |
+| `undo` | Puts held items back, all or chosen ones | Yes |
+| `history` | Past cleans and purges, and what became of each item | No |
+| `keep_list` | Your keep list | No |
+| `keep_add` | Adds a folder or file to your keep list | Yes, the list only |
+
+## What an assistant cannot do
+
+These limits are in the program, not in instructions the assistant could ignore:
+
+- **It cannot remove anything it has not previewed.** `clean` and `purge` do not take a description of what to remove. They take a token that a preview returned, and remove exactly what that preview listed. A token works once and expires after ten minutes.
+- **It cannot make a removal final.** There is no release tool. Anything that costs something to get back is held for 7 days, and only you can end that early, by running `dkit release` in your own terminal.
+- **It cannot skip the hold.** The options `--release` and `--hold` have no counterpart here. As in a normal clean, only files that rebuild themselves are freed at once.
+- **It cannot shorten your keep list.** It can add to it; removing an entry is `dkit keep remove`, by you.
+- **It cannot reach beyond what `dkit` can.** The same limits apply as on the command line: see [what can never be cleaned](commands/clean.md#what-can-never-be-cleaned) and [what purge never does](commands/purge.md#what-purge-never-does).
+
+Your assistant will also ask before it calls a tool, depending on how you have set it up. That is a second check, on top of these.
+
+## What a session looks like
+
+1. The assistant calls `clean_preview` or `purge_preview` and shows you the total, the largest groups, and what each costs to get back.
+2. You say what you want. To leave something out, the assistant previews again without it, or adds it to your keep list.
+3. Once you agree, it calls `clean` or `purge` with the token from the preview you saw.
+4. It reports what was freed and what is held. If you change your mind, it calls `undo`, for everything or for one project.
+
+Everything an assistant does appears in `dkit history`, the same as what you do yourself.
+
+## Differences from the command line
+
+- A clean preview only measures the rules that are part of the plan. Rules that are off by default are named, with their cost, but not sized, so the preview takes seconds instead of minutes. Ask the assistant to include a rule to see its size.
+- Runs whose 7 days have passed are not released when an assistant cleans. That happens the next time you run `dkit clean` or `dkit purge` yourself.
+- Paths must be full paths or start with `~/`.
+
+## Assistants without MCP
+
+An agent that can run shell commands but cannot use MCP can drive `dkit` directly, guided by the [agent skill](automation.md#agent-skill). The limits above then depend on the agent following instructions, so use the server where you can.
+
+## Known limits
+
+- Only the standard input and output transport is supported: the assistant must be able to start a program on your machine. Remote and browser-only assistants cannot connect.
+- Tested with a scripted client only so far, not yet inside a real assistant.
+- Uninstalling apps is not available yet, here or on the command line.

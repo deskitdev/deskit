@@ -1,0 +1,234 @@
+# Deskit cleanup rules for macOS.
+#
+# Each rule lists locations whose contents can be removed without losing
+# anything the user made. Patterns:
+#   ~        the user's home folder
+#   {NAME}   a known location (TMPDIR), skipped when it is not available
+#   * ?      wildcards inside a single path segment; they never cross a "/"
+#
+# A rule cannot reach outside the home and temp folders, and cannot touch
+# protected locations such as Documents or Keychains. That is enforced by the
+# engine, whatever a rule says.
+#
+#   recovery      what removing costs the user (required):
+#                   automatic  rebuilt without the user noticing
+#                   download   fetched again when next needed
+#                   slow       rebuilt automatically, but it takes a while
+#                   never      gone for good
+#   min_age_days  only items with no change in that many days
+#   default       false means the rule runs only with --include <id>
+
+[[rule]]
+id = "app-caches"
+name = "App caches"
+description = "Files apps keep to start faster. They are rebuilt when needed."
+category = "caches"
+recovery = "automatic"
+paths = ["~/Library/Caches/*"]
+# System services keep working state here that is not worth disturbing.
+exclude = [
+    "~/Library/Caches/com.apple.*",
+    "~/Library/Caches/CloudKit",
+    "~/Library/Caches/FamilyCircle",
+    "~/Library/Caches/GeoServices",
+    # Covered by their own rules below because they are costly to rebuild.
+    "~/Library/Caches/JetBrains",
+    "~/Library/Caches/ms-playwright",
+]
+
+[[rule]]
+id = "app-logs"
+name = "App logs"
+description = "Diagnostic logs written by apps, older than a week."
+category = "logs"
+recovery = "automatic"
+# The second pattern reaches old files inside a folder that is still in use.
+paths = ["~/Library/Logs/*", "~/Library/Logs/*/*"]
+min_age_days = 7
+
+# Apps built on Chromium keep web caches inside their own data folder. Only
+# these exact folder names are reachable there; the engine refuses any other.
+[[rule]]
+id = "desktop-app-caches"
+name = "Desktop app caches"
+description = "Web caches of apps such as editors and chat clients. Apps that are running are left alone."
+category = "caches"
+recovery = "automatic"
+paths = [
+    "~/Library/Application Support/*/Cache",
+    "~/Library/Application Support/*/Code Cache",
+    "~/Library/Application Support/*/GPUCache",
+    "~/Library/Application Support/*/GPUPersistentCache",
+    "~/Library/Application Support/*/DawnWebGPUCache",
+    "~/Library/Application Support/*/DawnGraphiteCache",
+    "~/Library/Application Support/*/GraphiteDawnCache",
+    "~/Library/Application Support/*/component_crx_cache",
+    "~/Library/Application Support/*/extensions_crx_cache",
+]
+idle_minutes = 15
+
+[[rule]]
+id = "editor-caches"
+name = "Code editor caches"
+description = "Compiled script caches and downloaded extension packages of VS Code and editors based on it."
+category = "developer"
+recovery = "automatic"
+paths = [
+    "~/Library/Application Support/*/CachedData",
+    "~/Library/Application Support/*/CachedExtensionVSIXs",
+    "~/Library/Application Support/*/CachedProfilesData",
+]
+idle_minutes = 15
+
+[[rule]]
+id = "desktop-app-logs"
+name = "Desktop app logs"
+description = "Log folders that apps keep inside their own data folder."
+category = "logs"
+recovery = "automatic"
+paths = [
+    "~/Library/Application Support/*/logs",
+]
+idle_minutes = 15
+
+[[rule]]
+id = "xcode-derived-data"
+name = "Xcode build data"
+description = "Build output and indexes. Xcode recreates them on the next build."
+category = "developer"
+recovery = "slow"
+paths = [
+    "~/Library/Developer/Xcode/DerivedData/*",
+    "~/Library/Developer/CoreSimulator/Caches/*",
+]
+default = false
+
+[[rule]]
+id = "ide-caches"
+name = "JetBrains IDE caches"
+description = "Indexes and caches for JetBrains IDEs. Each project is re-indexed when next opened."
+category = "developer"
+recovery = "slow"
+paths = ["~/Library/Caches/JetBrains/*"]
+default = false
+
+[[rule]]
+id = "playwright-browsers"
+name = "Playwright browsers"
+description = "Browser builds downloaded for Playwright tests."
+category = "developer"
+recovery = "download"
+paths = ["~/Library/Caches/ms-playwright/*"]
+default = false
+
+[[rule]]
+id = "npm-cache"
+name = "npm download cache"
+description = "Packages npm has downloaded. They are fetched again when needed."
+category = "developer"
+recovery = "download"
+paths = ["~/.npm/_cacache"]
+default = false
+
+[[rule]]
+id = "uv-cache"
+name = "uv package cache"
+description = "Python packages uv has downloaded and built. They are fetched again when needed."
+category = "developer"
+recovery = "download"
+paths = ["~/.cache/uv"]
+default = false
+
+[[rule]]
+id = "bun-cache"
+name = "Bun package cache"
+description = "Packages Bun has downloaded. They are fetched again when needed."
+category = "developer"
+recovery = "download"
+paths = ["~/.bun/install/cache"]
+default = false
+
+[[rule]]
+id = "go-modules"
+name = "Go module downloads"
+description = "Source of Go dependencies. The next build downloads what it needs."
+category = "developer"
+recovery = "download"
+paths = ["~/go/pkg/mod"]
+default = false
+
+[[rule]]
+id = "pnpm-store"
+name = "pnpm package store"
+description = "Every package pnpm has installed for any project. `pnpm install` fetches what a project needs."
+category = "developer"
+recovery = "download"
+paths = ["~/Library/pnpm/store"]
+default = false
+
+[[rule]]
+id = "xcode-device-support"
+name = "Xcode device support files"
+description = "Debug symbols copied from each iPhone or iPad you connected. Copied again on next connect."
+category = "developer"
+recovery = "slow"
+paths = ["~/Library/Developer/Xcode/iOS DeviceSupport/*"]
+default = false
+
+[[rule]]
+id = "model-downloads"
+name = "AI model downloads"
+description = "Models and datasets fetched through Hugging Face. They can be very large to download again."
+category = "developer"
+recovery = "download"
+paths = ["~/.cache/huggingface"]
+default = false
+
+# Whatever else command-line tools keep in ~/.cache. Off by default because
+# some tools store large downloads there rather than true caches.
+[[rule]]
+id = "tool-caches"
+name = "Other tool caches"
+description = "Folders that command-line tools keep in ~/.cache."
+category = "developer"
+recovery = "download"
+paths = ["~/.cache/*"]
+exclude = ["~/.cache/uv", "~/.cache/huggingface"]
+default = false
+
+[[rule]]
+id = "cargo-cache"
+name = "Cargo download cache"
+description = "Compressed crate downloads. Cargo fetches them again when needed."
+category = "developer"
+recovery = "download"
+paths = ["~/.cargo/registry/cache/*"]
+default = false
+
+[[rule]]
+id = "gradle-cache"
+name = "Gradle cache"
+description = "Downloaded dependencies and build caches. The next build is slower."
+category = "developer"
+recovery = "download"
+paths = ["~/.gradle/caches/*"]
+default = false
+
+[[rule]]
+id = "temp-files"
+name = "Temporary files"
+description = "Files in the temporary folder that nothing has touched for a week."
+category = "temp"
+recovery = "automatic"
+paths = ["{TMPDIR}/*"]
+min_age_days = 7
+default = false
+
+[[rule]]
+id = "trash"
+name = "Trash"
+description = "Everything in the Trash. This cannot be undone."
+category = "trash"
+recovery = "never"
+paths = ["~/.Trash/*"]
+default = false

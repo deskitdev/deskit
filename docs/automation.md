@@ -1,0 +1,208 @@
+# Scripts and AI agents
+
+`dkit` is built to be driven by programs as well as people. This page covers running `dkit` commands from a script or an agent with a shell. For an assistant that speaks the Model Context Protocol, use [`dkit mcp`](mcp.md) instead: it adds a preview-before-remove rule that a shell cannot enforce.
+
+## Agent skill
+
+An agent that runs shell commands, but has no MCP support, can be given Deskit's skill: a short instruction file that tells it to preview first, wait for your yes, never release, and how to undo. It is [`skills/deskit/SKILL.md`](../skills/deskit/SKILL.md).
+
+For Claude Code, copy the folder into your skills:
+
+```sh
+cp -r skills/deskit ~/.claude/skills/
+```
+
+Other agents that support skills take the same folder; for the rest, paste the file's contents into the agent's instructions.
+
+A skill is advice the agent is expected to follow. Unlike [`dkit mcp`](mcp.md), nothing stops an agent with a shell from running `dkit release`. Prefer the MCP server where the assistant supports it.
+
+## The rules
+
+1. **No interactive screen without a terminal.** When output is piped or redirected, or with `--plain` or `--json`, every command prints once and exits.
+2. **`--json` works on every command** and prints one JSON document on stdout.
+3. **Errors go to stderr** and the exit code is `1`. With `--json` the error is `{"error": "..."}`.
+4. **Nothing that changes files runs without a go-ahead.** Outside a terminal, `dkit clean`, `dkit purge` and `dkit release` refuse unless `--yes` is given.
+5. **Colour is off when piped.** `NO_COLOR=1` forces it off, `FORCE_COLOR=1` forces it on.
+
+## Safe to run at any time
+
+These only read:
+
+```sh
+dkit status --json
+dkit analyze <path> --json
+dkit clean --dry-run --json
+dkit clean --rules --json
+dkit purge <path> --dry-run --json
+dkit purge --kinds --json
+dkit history --json
+dkit history <run-id> --json
+dkit keep --json
+```
+
+## Changing things
+
+```sh
+dkit clean --yes --json             # free what rebuilds itself; hold the rest 7 days for undo
+dkit clean --yes --hold --json      # hold everything; all of it can be undone
+dkit clean --yes --release --json   # free everything at once; nothing can be undone
+dkit purge <path> --yes --json      # move idle projects' build folders aside; undo for 7 days
+dkit purge <path> --yes --release --json   # delete them at once; cannot be undone
+dkit undo --json                    # put back everything the last clean or purge holds
+dkit undo <run-id> --json
+dkit undo <run-id> <path>... --json # only these items, or what was inside these folders
+dkit release --yes --json           # delete everything being held
+dkit release <run-id> --yes --json
+```
+
+`--include <rule>` and `--skip <rule>` narrow or widen a clean; both can be repeated.
+
+```sh
+dkit keep add <path>... --json      # never clean these
+dkit keep remove <path>... --json   # allow them to be cleaned again
+```
+
+The keep list needs no `--yes`: it only ever stops files from being cleaned.
+
+### Recommended flow for an agent
+
+1. Run `dkit clean --dry-run --json` and show the person the total and the largest groups, including each group's `recovery` cost.
+2. Wait for the person to agree.
+3. Run `dkit clean --yes --json`, without `--release`, so anything costly to get back can still be undone.
+4. Report `freed_bytes`, `held_bytes`, any `failed` items, and that `dkit undo` puts the held part back.
+
+Only use `--release` or `dkit release` when the person asks for the space to be freed now.
+
+## Output shapes
+
+`dkit clean --dry-run --json`
+
+```json
+{
+  "dry_run": true,
+  "total_bytes": 13314398618,
+  "item_count": 66,
+  "groups": [
+    {
+      "rule_id": "app-caches",
+      "name": "App caches",
+      "description": "Files apps keep to start faster. They are rebuilt when needed.",
+      "category": "caches",
+      "recovery": "automatic",
+      "selected": true,
+      "bytes": 6657199309,
+      "file_count": 48211,
+      "items": [
+        { "path": "/Users/sam/Library/Caches/Example", "bytes": 2254857830, "is_dir": true, "file_count": 9120 }
+      ],
+      "unreadable": []
+    }
+  ],
+  "skipped": [
+    { "rule_id": "app-caches", "path": "/Users/sam/Library/Caches/link", "reason": "is a symbolic link" }
+  ]
+}
+```
+
+- `total_bytes` and `item_count` cover groups with `"selected": true` only.
+- `recovery` is one of `automatic`, `download`, `slow`, `never`.
+- `unreadable` lists folders the rule could not open; their contents are missing from `items`.
+
+`dkit clean --yes --json`
+
+```json
+{
+  "dry_run": false,
+  "run_id": "20261128-153045",
+  "moved_bytes": 13314398618,
+  "moved_count": 66,
+  "freed_bytes": 6657199309,
+  "freed_count": 41,
+  "held_bytes": 6657199309,
+  "held_count": 25,
+  "failed": [{ "path": "/Users/sam/Library/Caches/Busy", "reason": "permission denied" }],
+  "released": false,
+  "expired": []
+}
+```
+
+- `run_id` is `null` when nothing was moved.
+- `moved_*` counts everything cleaned. `freed_*` is the part already deleted; `held_*` is the part `dkit undo` can still put back.
+- `released` is `true` when nothing is held, so the run cannot be undone.
+- `expired` lists older runs whose 7 days were over and were released along the way.
+
+`dkit purge --dry-run --json`
+
+```json
+{
+  "dry_run": true,
+  "roots": ["/Users/sam/code"],
+  "min_idle_days": 30,
+  "total_bytes": 4294967296,
+  "item_count": 1,
+  "found": [
+    {
+      "kind": "node-modules",
+      "name": "Node packages",
+      "path": "/Users/sam/code/shop/node_modules",
+      "project": "/Users/sam/code/shop",
+      "recovery": "download",
+      "bytes": 4294967296,
+      "file_count": 48211,
+      "idle_days": 400,
+      "selected": true
+    }
+  ],
+  "skipped": [{ "path": "/Users/sam/code/kept/node_modules", "reason": "on your keep list" }],
+  "unreadable": []
+}
+```
+
+- `found` is largest first and includes folders of recently active projects with `"selected": false`. `total_bytes` and `item_count` cover selected folders only.
+- `idle_days` is whole days since the project last showed activity, or `null` when that could not be worked out; such folders are not selected.
+- `--min-age <days>` changes what is selected (default 30; 0 selects everything).
+
+`dkit purge --yes --json` prints the same shape as `dkit clean --yes --json`. Before purging for someone, show them the preview: build folders take time and bandwidth to get back.
+
+`dkit undo --json`
+
+```json
+{
+  "run_id": "20261128-153045",
+  "restored_bytes": 13314398618,
+  "restored_count": 66,
+  "kept": [],
+  "held_bytes": 0,
+  "held_count": 0
+}
+```
+
+- `kept` lists items that could not be put back, each with a `reason`. They stay in holding.
+- `held_*` is everything the run still holds afterwards: `kept`, plus items that were not asked for.
+- With paths, every path must match something the run holds, either an item's own path or a folder above it. Otherwise the command fails and nothing is put back.
+
+`dkit history <run-id> --json` prints one run: `id`, `created_unix`, `state` and `items`. Each item has `original` (where it was), `bytes`, `rule_id` and a `status` whose `state` is `held`, `restored`, `released` or `failed`.
+
+`dkit history --json` prints an array of runs, newest first. Each has `id`, `created_unix`, `state` (`held`, `restored` or `released`) and `items`. A run is `held` while any of its items is; each item carries its own `status`.
+
+`dkit keep --json`, also printed by `keep add` and `keep remove`:
+
+```json
+{
+  "file": "/Users/sam/Library/Application Support/Deskit/keep.txt",
+  "paths": ["/Users/sam/.cache/huggingface"],
+  "added": ["/Users/sam/.cache/huggingface"],
+  "removed": [],
+  "unchanged": []
+}
+```
+
+`paths` is the list as it now stands. `unchanged` holds paths given that changed nothing: already listed, or not on the list. Items a clean leaves alone because of the list appear in `skipped` (dry run) or `failed` with the reason `on your keep list` or `contains something on your keep list`.
+
+`dkit release --yes --json` prints an array of `{ "run_id", "bytes", "items" }`, one per run released.
+
+`dkit status --json` has `host`, `cpu`, `memory`, `disks`, `networks`, `process_count` and `top_processes`.
+
+`dkit analyze --json` has `root`, `total_bytes`, `file_count`, `dir_count`, `unreadable`, `entries` and `largest_files`. `entries` are the direct children of `root`, largest first.
+
+All sizes are in bytes. Field names may still change before version 1.0.

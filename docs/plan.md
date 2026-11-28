@@ -1,0 +1,47 @@
+# Plan
+
+What Deskit does today and what comes next. Order may change; there are no dates.
+
+## Principles
+
+- **Show before acting.** Anything that changes files can be previewed first, and lists exactly what it will touch.
+- **Undo by default.** Cleaning moves files aside rather than deleting them.
+- **Safety limits live in code**, not in configuration, and cannot be switched off by a rule.
+- **Readable rules.** What gets cleaned is defined in plain text files anyone can inspect.
+- **Private.** No account, no telemetry.
+- **Works for people and programs.** Every command has JSON output and predictable behaviour without a terminal.
+
+## Done
+
+| Feature | Notes |
+|---|---|
+| [System status](commands/status.md) | Live dashboard, plain and JSON snapshots |
+| [Disk analyzer](commands/analyze.md) | Interactive explorer, largest files, plain and JSON reports |
+| [Clean](commands/clean.md) | Preview, review list, undo for 7 days |
+| [Keep list](commands/keep.md) | Your own list of what clean and purge must never remove |
+| [Purge](commands/purge.md) | Build folders of idle projects: preview, review list, undo |
+| [Undo, history and release](commands/undo.md) | Put back a whole run or chosen items, list runs, free held space |
+| [AI assistants](mcp.md) | An MCP server: an assistant can look, preview, clean and undo, but not release. Also an [agent skill](automation.md#agent-skill) and `llms.txt` |
+
+## Next
+
+| Feature | What it will do |
+|---|---|
+| Uninstall | Remove an app together with the files it left behind |
+| Desktop app | A graphical app built on the same engine |
+| Install packages | Homebrew, winget and install scripts; signed builds |
+
+## Later
+
+| Feature | What it will do |
+|---|---|
+| More to clean | Leftovers of removed apps, old installers, duplicate files |
+| More to monitor | Temperatures, fans, battery health, alerts |
+| Maintenance tasks | Flush DNS, rebuild icon and thumbnail caches |
+| Windows and Linux | Verification on real machines, then platform-specific rules |
+
+## Not planned
+
+- Scare tactics: no "1,247 issues found", no fake urgency.
+- Registry "optimizers", RAM "boosters" and similar tricks that do not help.
+- Anything that needs an account to run locally.

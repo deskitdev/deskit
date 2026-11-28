@@ -1,0 +1,1001 @@
+//! Interactive review before a clean: see everything that would go, untick
+//! what should stay, then confirm.
+//!
+//! This screen only chooses. It returns the selection and the caller does
+//! the cleaning, so nothing is moved while the full-screen view is up.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::Result;
+use deskit_core::clean::{self, Category, Group, Item, Options, Plan, Rule};
+use deskit_core::held::{HOLD_PERIOD, Hold, Recovery, Target};
+use deskit_core::status::Disk;
+use deskit_core::{Env, format, purge};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
+use ratatui::{DefaultTerminal, Frame};
+
+use super::{ACCENT, DIM, dim, hints, is_ctrl_c, panel};
+use crate::plain::{idle_text, squeeze, tilde};
+
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// What the user decided.
+pub struct Choice {
+    pub targets: Vec<Target>,
+    /// What to keep for undo and what to free straight away.
+    pub hold: Hold,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Row {
+    Group(usize),
+    Item(usize, usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tick {
+    All,
+    Some,
+    None,
+}
+
+/// The plan plus what is ticked and unfolded.
+pub struct Review {
+    plan: Plan,
+    /// Indices into `plan.groups` in display order; groups with nothing to
+    /// clean are left out.
+    order: Vec<usize>,
+    checked: Vec<Vec<bool>>,
+    expanded: Vec<bool>,
+    list: ListState,
+    home: PathBuf,
+    disk: Option<Disk>,
+    confirming: bool,
+    notice: Option<String>,
+    /// What the command calls itself: `Clean` or `Purge`.
+    verb: &'static str,
+    /// A remark shown after an item, per group; empty when there are none.
+    notes: Vec<Vec<String>>,
+}
+
+impl Review {
+    pub fn new(plan: Plan, home: PathBuf, disk: Option<Disk>) -> Self {
+        // Rules on by default first, each block largest first.
+        let mut order: Vec<usize> = (0..plan.groups.len())
+            .filter(|&g| !plan.groups[g].items.is_empty())
+            .collect();
+        order.sort_by_key(|&g| {
+            (
+                !plan.groups[g].selected,
+                std::cmp::Reverse(plan.groups[g].bytes),
+            )
+        });
+        let checked = plan
+            .groups
+            .iter()
+            .map(|g| vec![g.selected; g.items.len()])
+            .collect();
+        let mut list = ListState::default();
+        list.select((!order.is_empty()).then_some(0));
+        Self {
+            expanded: vec![false; plan.groups.len()],
+            plan,
+            order,
+            checked,
+            list,
+            home,
+            disk,
+            confirming: false,
+            notice: None,
+            verb: "Clean",
+            notes: Vec::new(),
+        }
+    }
+
+    /// A review of build folders, one group per kind. Folders of projects
+    /// that were active recently start unticked.
+    pub fn for_purge(found: &purge::Plan, home: PathBuf, disk: Option<Disk>) -> Self {
+        let mut groups = Vec::new();
+        let (mut checked, mut notes) = (Vec::new(), Vec::new());
+        for kind in purge::KINDS {
+            let of_kind: Vec<&purge::Found> =
+                found.found.iter().filter(|f| f.kind == kind.id).collect();
+            groups.push(Group {
+                rule_id: kind.id.to_string(),
+                name: kind.name.to_string(),
+                description: kind.description.to_string(),
+                category: Category::Developer,
+                recovery: kind.recovery,
+                selected: of_kind.iter().any(|f| f.selected),
+                bytes: of_kind.iter().map(|f| f.bytes).sum(),
+                file_count: of_kind.iter().map(|f| f.file_count).sum(),
+                items: of_kind
+                    .iter()
+                    .map(|f| Item {
+                        path: f.path.clone(),
+                        bytes: f.bytes,
+                        is_dir: true,
+                        file_count: f.file_count,
+                    })
+                    .collect(),
+                unreadable: Vec::new(),
+            });
+            checked.push(of_kind.iter().map(|f| f.selected).collect());
+            notes.push(of_kind.iter().map(|f| idle_text(f.idle_days)).collect());
+        }
+        let plan = Plan {
+            total_bytes: found.total_bytes,
+            item_count: found.item_count,
+            groups,
+            skipped: Vec::new(),
+        };
+        let mut review = Self::new(plan, home, disk);
+        review.checked = checked;
+        review.notes = notes;
+        review.verb = "Purge";
+        review
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for &g in &self.order {
+            rows.push(Row::Group(g));
+            if self.expanded[g] {
+                rows.extend((0..self.plan.groups[g].items.len()).map(|i| Row::Item(g, i)));
+            }
+        }
+        rows
+    }
+
+    fn current(&self) -> Option<Row> {
+        self.list
+            .selected()
+            .and_then(|i| self.rows().get(i).copied())
+    }
+
+    fn tick(&self, g: usize) -> Tick {
+        let ticked = self.checked[g].iter().filter(|&&c| c).count();
+        match ticked {
+            0 => Tick::None,
+            n if n == self.checked[g].len() => Tick::All,
+            _ => Tick::Some,
+        }
+    }
+
+    fn group_selected_bytes(&self, g: usize) -> u64 {
+        let items = &self.plan.groups[g].items;
+        (0..items.len())
+            .filter(|&i| self.checked[g][i])
+            .map(|i| items[i].bytes)
+            .sum()
+    }
+
+    fn selected_bytes(&self) -> u64 {
+        self.order
+            .iter()
+            .map(|&g| self.group_selected_bytes(g))
+            .sum()
+    }
+
+    /// Ticked bytes that are freed at once, and ticked bytes held for undo,
+    /// under the default policy.
+    fn split(&self) -> (u64, u64) {
+        let (mut freed, mut held) = (0, 0);
+        for &g in &self.order {
+            let bytes = self.group_selected_bytes(g);
+            if Hold::Costly.holds(self.plan.groups[g].recovery) {
+                held += bytes;
+            } else {
+                freed += bytes;
+            }
+        }
+        (freed, held)
+    }
+
+    fn selected_count(&self) -> usize {
+        self.checked.iter().flatten().filter(|&&c| c).count()
+    }
+
+    pub fn targets(&self) -> Vec<Target> {
+        let mut targets = Vec::new();
+        for &g in &self.order {
+            let group = &self.plan.groups[g];
+            for (i, item) in group.items.iter().enumerate() {
+                if self.checked[g][i] {
+                    targets.push(group.target(item));
+                }
+            }
+        }
+        targets
+    }
+
+    /// True when something ticked can never be rebuilt or downloaded again.
+    fn includes_unrecoverable(&self) -> bool {
+        self.order
+            .iter()
+            .any(|&g| self.plan.groups[g].recovery == Recovery::Never && self.tick(g) != Tick::None)
+    }
+
+    fn toggle(&mut self) {
+        match self.current() {
+            Some(Row::Group(g)) => {
+                // A partly ticked group becomes fully ticked first.
+                let on = self.tick(g) != Tick::All;
+                self.checked[g].fill(on);
+            }
+            Some(Row::Item(g, i)) => self.checked[g][i] = !self.checked[g][i],
+            None => {}
+        }
+    }
+
+    fn set_all(&mut self, on: bool) {
+        for &g in &self.order {
+            self.checked[g].fill(on);
+        }
+    }
+
+    fn select_row(&mut self, row: Row) {
+        if let Some(index) = self.rows().iter().position(|&r| r == row) {
+            self.list.select(Some(index));
+        }
+    }
+
+    fn expand(&mut self) {
+        if let Some(Row::Group(g)) = self.current() {
+            self.expanded[g] = true;
+        }
+    }
+
+    fn collapse(&mut self) {
+        match self.current() {
+            Some(Row::Group(g)) => self.expanded[g] = false,
+            Some(Row::Item(g, _)) => {
+                self.expanded[g] = false;
+                self.select_row(Row::Group(g));
+            }
+            None => {}
+        }
+    }
+
+    fn step(&mut self, target: impl FnOnce(usize, usize) -> usize) {
+        let count = self.rows().len();
+        if count > 0 {
+            let current = self.list.selected().unwrap_or(0);
+            self.list
+                .select(Some(target(current, count).min(count - 1)));
+        }
+    }
+
+    /// Handles a key. `Some` ends the screen: with a choice, or `None` inside
+    /// to leave without cleaning.
+    fn on_key(&mut self, key: KeyEvent) -> Option<Option<Choice>> {
+        self.notice = None;
+        if is_ctrl_c(&key) {
+            return Some(None);
+        }
+        if self.confirming {
+            match key.code {
+                KeyCode::Enter | KeyCode::Char('y') => {
+                    return Some(Some(self.choice(Hold::Costly)));
+                }
+                KeyCode::Char('h') => return Some(Some(self.choice(Hold::Everything))),
+                KeyCode::Char('f') => return Some(Some(self.choice(Hold::Nothing))),
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => self.confirming = false,
+                _ => {}
+            }
+            return None;
+        }
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => return Some(None),
+            KeyCode::Up | KeyCode::Char('k') => self.step(|i, _| i.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => self.step(|i, _| i + 1),
+            KeyCode::PageUp => self.step(|i, _| i.saturating_sub(10)),
+            KeyCode::PageDown => self.step(|i, _| i + 10),
+            KeyCode::Home | KeyCode::Char('g') => self.step(|_, _| 0),
+            KeyCode::End | KeyCode::Char('G') => self.step(|_, count| count - 1),
+            KeyCode::Char(' ') => self.toggle(),
+            KeyCode::Right | KeyCode::Char('l') => self.expand(),
+            KeyCode::Left | KeyCode::Char('h') => self.collapse(),
+            KeyCode::Char('a') => self.set_all(true),
+            KeyCode::Char('n') => self.set_all(false),
+            KeyCode::Enter => {
+                if self.selected_count() == 0 {
+                    self.notice = Some("Nothing is ticked. Press space to tick an item.".into());
+                } else {
+                    self.confirming = true;
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn choice(&self, hold: Hold) -> Choice {
+        Choice {
+            targets: self.targets(),
+            hold,
+        }
+    }
+}
+
+pub fn run(
+    rules: Vec<Rule>,
+    env: Env,
+    options: Options,
+    disk: Option<Disk>,
+) -> Result<Option<Choice>> {
+    review_after(move |say| {
+        let home = env.home().to_path_buf();
+        let now = SystemTime::now();
+        let plan = clean::plan_with_progress(&rules, &env, &options, now, &mut |rule| {
+            say(&rule.name);
+        })?;
+        Ok(Review::new(plan, home, disk))
+    })
+}
+
+/// The same review, over the build folders `dkit purge` finds.
+pub fn run_purge(
+    roots: Vec<PathBuf>,
+    env: Env,
+    options: purge::Options,
+    disk: Option<Disk>,
+) -> Result<Option<Choice>> {
+    review_after(move |say| {
+        let home = env.home().to_path_buf();
+        let now = SystemTime::now();
+        let plan = purge::plan_with_progress(&roots, &env, &options, now, &mut |dir| {
+            say(&squeeze(&tilde(dir, &home), 60));
+        })?;
+        Ok(Review::for_purge(&plan, home, disk))
+    })
+}
+
+/// Runs `job` to build the review while showing what it says it is looking
+/// at, then lets the user tick and confirm.
+fn review_after(
+    job: impl FnOnce(&dyn Fn(&str)) -> deskit_core::Result<Review> + Send + 'static,
+) -> Result<Option<Choice>> {
+    let mut terminal = ratatui::init();
+    let result = session(&mut terminal, job);
+    ratatui::restore();
+    result
+}
+
+fn session(
+    terminal: &mut DefaultTerminal,
+    job: impl FnOnce(&dyn Fn(&str)) -> deskit_core::Result<Review> + Send + 'static,
+) -> Result<Option<Choice>> {
+    let Some(mut review) = scan(terminal, job)? else {
+        return Ok(None);
+    };
+    loop {
+        terminal.draw(|frame| draw(frame, &mut review))?;
+        if let Event::Key(key) = event::read()? {
+            if key.kind == KeyEventKind::Press {
+                if let Some(result) = review.on_key(key) {
+                    return Ok(result);
+                }
+            }
+        }
+    }
+}
+
+/// Builds the review on a background thread while showing what is being
+/// scanned. `None` means the user quit while waiting.
+fn scan(
+    terminal: &mut DefaultTerminal,
+    job: impl FnOnce(&dyn Fn(&str)) -> deskit_core::Result<Review> + Send + 'static,
+) -> Result<Option<Review>> {
+    let current = Arc::new(Mutex::new(String::new()));
+    let (sender, result): (_, Receiver<deskit_core::Result<Review>>) = mpsc::channel();
+    std::thread::spawn({
+        let current = Arc::clone(&current);
+        move || {
+            let say = |what: &str| {
+                if let Ok(mut name) = current.lock() {
+                    name.clear();
+                    name.push_str(what);
+                }
+            };
+            let _ = sender.send(job(&say));
+        }
+    });
+
+    let started = Instant::now();
+    loop {
+        match result.try_recv() {
+            Ok(review) => return Ok(Some(review?)),
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => anyhow::bail!("the scan stopped unexpectedly"),
+        }
+        let name = current.lock().map(|n| n.clone()).unwrap_or_default();
+        terminal.draw(|frame| draw_scanning(frame, &name, started.elapsed()))?;
+        if event::poll(Duration::from_millis(80))? {
+            if let Event::Key(key) = event::read()? {
+                let quit = matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) || is_ctrl_c(&key);
+                if key.kind == KeyEventKind::Press && quit {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
+fn draw_scanning(frame: &mut Frame, rule: &str, elapsed: Duration) {
+    let [_, middle, _] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(2),
+        Constraint::Fill(1),
+    ])
+    .areas(frame.area());
+    let spinner = SPINNER[(elapsed.as_millis() / 80) as usize % SPINNER.len()];
+    let what = if rule.is_empty() {
+        "Getting ready"
+    } else {
+        rule
+    };
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(format!("{spinner} "), Style::new().fg(ACCENT)),
+            Span::styled(
+                format!("Scanning {what}…"),
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(dim("Nothing is changed while scanning · q to quit")),
+    ];
+    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), middle);
+}
+
+fn recovery_span(recovery: Recovery) -> Span<'static> {
+    let (text, color) = match recovery {
+        Recovery::Automatic => ("rebuilds itself", Color::Green),
+        Recovery::Download => ("re-downloads when needed", Color::Yellow),
+        Recovery::Slow => ("slow to rebuild", Color::Yellow),
+        Recovery::Never => ("cannot be rebuilt", Color::Red),
+    };
+    Span::styled(text, Style::new().fg(color))
+}
+
+fn tick_span(tick: Tick) -> Span<'static> {
+    match tick {
+        Tick::All => Span::styled("● ", Style::new().fg(ACCENT)),
+        Tick::Some => Span::styled("◐ ", Style::new().fg(ACCENT)),
+        Tick::None => Span::styled("○ ", Style::new().fg(DIM)),
+    }
+}
+
+pub fn draw(frame: &mut Frame, review: &mut Review) {
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+
+    let verb = review.verb.to_lowercase();
+    let bytes = review.selected_bytes();
+    // Held items still take up space until their undo period ends.
+    let (freed, _) = review.split();
+    let mut head = vec![
+        Span::styled(
+            format!(" {}", review.verb),
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("  {} ticked", format::bytes(bytes)),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        dim(format!(" · {} items", review.selected_count())),
+    ];
+    if let Some(disk) = &review.disk {
+        head.push(dim(format!(
+            " · {} free now → {} after",
+            format::bytes(disk.available_bytes),
+            format::bytes(disk.available_bytes.saturating_add(freed))
+        )));
+    }
+    frame.render_widget(Paragraph::new(Line::from(head)), header);
+
+    if review.order.is_empty() {
+        let empty = Paragraph::new(dim(format!("Nothing to {verb} right now.")))
+            .alignment(Alignment::Center)
+            .block(panel("Review"));
+        frame.render_widget(empty, body);
+    } else {
+        let name_width = review
+            .order
+            .iter()
+            .map(|&g| review.plan.groups[g].name.chars().count())
+            .max()
+            .unwrap_or(0);
+        let items: Vec<ListItem> = review
+            .rows()
+            .into_iter()
+            .map(|row| ListItem::new(row_line(review, row, name_width)))
+            .collect();
+        let list = List::new(items)
+            .block(panel("Review · untick anything you want to keep"))
+            .highlight_style(Style::new().add_modifier(Modifier::BOLD))
+            .highlight_symbol("▌");
+        frame.render_stateful_widget(list, body, &mut review.list);
+    }
+
+    let foot = if let Some(notice) = &review.notice {
+        Line::from(Span::styled(
+            format!(" {notice}"),
+            Style::new().fg(Color::Yellow),
+        ))
+    } else {
+        hints(&[
+            ("↑↓", "move"),
+            ("space", "tick"),
+            ("→ ←", "open / close"),
+            ("a n", "all / none"),
+            ("enter", verb.as_str()),
+            ("q", "quit"),
+        ])
+    };
+    frame.render_widget(Paragraph::new(foot), footer);
+
+    if review.confirming {
+        draw_confirm(frame, review);
+    }
+}
+
+fn row_line(review: &Review, row: Row, name_width: usize) -> Line<'static> {
+    match row {
+        Row::Group(g) => {
+            let group = &review.plan.groups[g];
+            let fold = if review.expanded[g] { "▾ " } else { "▸ " };
+            let ticked = review.group_selected_bytes(g);
+            // Show what is ticked; when that is only part, show the whole too.
+            let size = if ticked == group.bytes || ticked == 0 {
+                format!("{:>9}", format::bytes(group.bytes))
+            } else {
+                format!("{:>9}", format::bytes(ticked))
+            };
+            let mut spans = vec![
+                dim(format!(" {fold}")),
+                tick_span(review.tick(g)),
+                Span::raw(format!("{:<name_width$}", group.name)),
+                Span::raw(format!("  {size}")),
+                dim(format!(
+                    "  {:>4} {:<5}  ",
+                    group.items.len(),
+                    if group.items.len() == 1 {
+                        "item"
+                    } else {
+                        "items"
+                    }
+                )),
+                recovery_span(group.recovery),
+            ];
+            if ticked != group.bytes && ticked != 0 {
+                spans.push(dim(format!("  of {}", format::bytes(group.bytes))));
+            }
+            Line::from(spans)
+        }
+        Row::Item(g, i) => {
+            let item = &review.plan.groups[g].items[i];
+            let on = review.checked[g][i];
+            let mut path = tilde(&item.path, &review.home);
+            if item.is_dir {
+                path.push('/');
+            }
+            let note = review.notes.get(g).and_then(|notes| notes.get(i));
+            Line::from(vec![
+                Span::raw("      "),
+                tick_span(if on { Tick::All } else { Tick::None }),
+                Span::raw(format!("{:>9}  ", format::bytes(item.bytes))),
+                if on { Span::raw(path) } else { dim(path) },
+                dim(note.map_or(String::new(), |note| format!("  {note}"))),
+            ])
+        }
+    }
+}
+
+fn draw_confirm(frame: &mut Frame, review: &Review) {
+    let verb = review.verb.to_lowercase();
+    let days = HOLD_PERIOD.as_secs() / 86_400;
+    let key = |k: &str| {
+        Span::styled(
+            format!("  {k:<6}"),
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+        )
+    };
+    let mut lines = vec![
+        Line::default(),
+        Line::from(Span::styled(
+            format!(
+                "  {} {} items · {}?",
+                review.verb,
+                review.selected_count(),
+                format::bytes(review.selected_bytes())
+            ),
+            Style::new().add_modifier(Modifier::BOLD),
+        )),
+        Line::default(),
+    ];
+    let (freed, held) = review.split();
+    if freed > 0 {
+        lines.push(Line::from(format!(
+            "  {} rebuilds itself. It is freed at once and cannot be undone.",
+            format::bytes(freed)
+        )));
+    }
+    if held > 0 {
+        lines.push(Line::from(format!(
+            "  {} is moved aside, not deleted. You can undo for {days} days;",
+            format::bytes(held)
+        )));
+        lines.push(Line::from("  after that its space is freed."));
+    }
+    if review.includes_unrecoverable() {
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(
+            "  This includes items that cannot be rebuilt once the space is freed.",
+            Style::new().fg(Color::Red),
+        )));
+    }
+    lines.extend([
+        Line::default(),
+        Line::from(vec![key("enter"), Span::raw(verb.clone())]),
+        Line::from(vec![
+            key("h"),
+            Span::raw(format!(
+                "{verb} and hold everything, so all of it can be undone"
+            )),
+        ]),
+        Line::from(vec![
+            key("f"),
+            Span::raw(format!("{verb} and free all the space now, no undo")),
+        ]),
+        Line::from(vec![key("esc"), Span::raw("go back")]),
+    ]);
+
+    let area = centered(frame.area(), 74, lines.len() as u16 + 3);
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(lines).block(panel("Confirm")), area);
+}
+
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::crossterm::event::KeyModifiers;
+
+    use super::*;
+    use crate::tui::render_to_string;
+
+    const GB: u64 = 1 << 30;
+
+    fn group(id: &str, name: &str, recovery: Recovery, selected: bool, sizes: &[u64]) -> Group {
+        Group {
+            rule_id: id.into(),
+            name: name.into(),
+            description: String::new(),
+            category: Category::Caches,
+            recovery,
+            selected,
+            bytes: sizes.iter().sum(),
+            file_count: 0,
+            items: sizes
+                .iter()
+                .enumerate()
+                .map(|(i, &bytes)| Item {
+                    path: PathBuf::from(format!("/home/sam/Library/Caches/{id}-{i}")),
+                    bytes,
+                    is_dir: true,
+                    file_count: 1,
+                })
+                .collect(),
+            unreadable: Vec::new(),
+        }
+    }
+
+    fn review() -> Review {
+        let groups = vec![
+            group("logs", "App logs", Recovery::Download, true, &[GB]),
+            group("trash", "Trash", Recovery::Never, false, &[9 * GB]),
+            group("empty", "Empty", Recovery::Automatic, true, &[]),
+            group(
+                "caches",
+                "App caches",
+                Recovery::Automatic,
+                true,
+                &[4 * GB, 2 * GB],
+            ),
+        ];
+        let plan = Plan {
+            total_bytes: 7 * GB,
+            item_count: 3,
+            groups,
+            skipped: Vec::new(),
+        };
+        Review::new(plan, PathBuf::from("/home/sam"), None)
+    }
+
+    fn press(review: &mut Review, code: KeyCode) -> Option<Option<Choice>> {
+        review.on_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn screen(review: &mut Review) -> String {
+        render_to_string(100, 20, |frame| draw(frame, review))
+    }
+
+    #[test]
+    fn starts_with_default_rules_ticked_largest_first() {
+        let mut r = review();
+        // caches (6 GB), logs (1 GB), then the off-by-default trash; empty is hidden.
+        assert_eq!(r.rows(), [Row::Group(3), Row::Group(0), Row::Group(1)]);
+        assert_eq!((r.selected_bytes(), r.selected_count()), (7 * GB, 3));
+        assert_eq!(r.tick(1), Tick::None);
+
+        let text = screen(&mut r);
+        assert!(
+            text.contains("7.0 GB ticked") && text.contains("3 items"),
+            "{text}"
+        );
+        assert!(text.find("App caches").unwrap() < text.find("App logs").unwrap());
+        assert!(text.contains("cannot be rebuilt") && !text.contains("Empty"));
+    }
+
+    #[test]
+    fn ticking_items_and_groups_updates_the_total() {
+        let mut r = review();
+        press(&mut r, KeyCode::Right); // open App caches
+        assert_eq!(r.rows().len(), 5);
+        press(&mut r, KeyCode::Down);
+        press(&mut r, KeyCode::Char(' ')); // untick the 4 GB item
+        assert_eq!(r.tick(3), Tick::Some);
+        assert_eq!((r.selected_bytes(), r.selected_count()), (3 * GB, 2));
+        let text = screen(&mut r);
+        assert!(
+            text.contains("2.0 GB") && text.contains("of 6.0 GB"),
+            "{text}"
+        );
+
+        // Space on a partly ticked group ticks all of it, then none.
+        press(&mut r, KeyCode::Left);
+        assert_eq!(r.current(), Some(Row::Group(3)));
+        assert_eq!(r.rows().len(), 3);
+        press(&mut r, KeyCode::Char(' '));
+        assert_eq!(r.tick(3), Tick::All);
+        press(&mut r, KeyCode::Char(' '));
+        assert_eq!(r.tick(3), Tick::None);
+        assert_eq!(r.selected_bytes(), GB);
+
+        press(&mut r, KeyCode::Char('a'));
+        assert_eq!((r.selected_bytes(), r.selected_count()), (16 * GB, 4));
+        press(&mut r, KeyCode::Char('n'));
+        assert_eq!(r.selected_count(), 0);
+    }
+
+    #[test]
+    fn cleaning_needs_a_selection_and_a_confirmation() {
+        let mut r = review();
+        press(&mut r, KeyCode::Char('n'));
+        assert!(press(&mut r, KeyCode::Enter).is_none());
+        assert!(!r.confirming && r.notice.is_some());
+
+        press(&mut r, KeyCode::Char(' ')); // tick App caches
+        assert!(press(&mut r, KeyCode::Enter).is_none());
+        assert!(r.confirming);
+        let text = screen(&mut r);
+        assert!(text.contains("Clean 2 items · 6.0 GB?"), "{text}");
+        assert!(text.contains("6.0 GB rebuilds itself. It is freed at once"));
+        assert!(!text.contains("moved aside"));
+        assert!(!text.contains("cannot be rebuilt once"));
+
+        // Esc backs out without cleaning; other keys do nothing here.
+        assert!(press(&mut r, KeyCode::Char(' ')).is_none());
+        assert_eq!(r.selected_count(), 2);
+        assert!(press(&mut r, KeyCode::Esc).is_none());
+        assert!(!r.confirming);
+
+        press(&mut r, KeyCode::Enter);
+        let choice = press(&mut r, KeyCode::Enter).unwrap().unwrap();
+        assert_eq!(choice.hold, Hold::Costly);
+        assert!(
+            choice
+                .targets
+                .iter()
+                .all(|t| t.recovery == Recovery::Automatic)
+        );
+        let paths: Vec<_> = choice
+            .targets
+            .iter()
+            .map(|t| t.path.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/home/sam/Library/Caches/caches-0",
+                "/home/sam/Library/Caches/caches-1"
+            ]
+        );
+        assert!(choice.targets.iter().all(|t| t.rule_id == "caches"));
+    }
+
+    #[test]
+    fn freeing_now_is_a_separate_key_and_trash_gets_a_warning() {
+        let mut r = review();
+        press(&mut r, KeyCode::End);
+        press(&mut r, KeyCode::Char(' ')); // tick Trash
+        press(&mut r, KeyCode::Enter);
+        let text = screen(&mut r);
+        assert!(text.contains("cannot be rebuilt once the space is freed"));
+        // Caches rebuild themselves; the logs here and the trash do not.
+        assert!(text.contains("6.0 GB rebuilds itself"), "{text}");
+        assert!(text.contains("10.0 GB is moved aside, not deleted") && text.contains("7 days"));
+        let choice = press(&mut r, KeyCode::Char('f')).unwrap().unwrap();
+        assert_eq!(choice.hold, Hold::Nothing);
+        assert_eq!(choice.targets.len(), 4);
+
+        let mut r = review();
+        press(&mut r, KeyCode::Enter);
+        let choice = press(&mut r, KeyCode::Char('h')).unwrap().unwrap();
+        assert_eq!(choice.hold, Hold::Everything);
+    }
+
+    #[test]
+    fn header_counts_only_space_that_is_free_straight_after() {
+        let mut r = review();
+        r.disk = Some(Disk {
+            name: "disk".into(),
+            mount_point: "/".into(),
+            file_system: "apfs".into(),
+            total_bytes: 900 * GB,
+            available_bytes: 100 * GB,
+            used_bytes: 800 * GB,
+            removable: false,
+        });
+        assert_eq!(r.split(), (6 * GB, GB));
+        let text = render_to_string(110, 20, |frame| draw(frame, &mut r));
+        assert!(text.contains("7.0 GB ticked"), "{text}");
+        assert!(text.contains("100 GB free now → 106 GB after"), "{text}");
+    }
+
+    /// Prints the review screen so layout changes can be eyeballed:
+    /// `cargo test -p deskit preview -- --ignored --nocapture`
+    #[test]
+    #[ignore = "prints a preview, asserts nothing"]
+    fn preview_clean() {
+        let mut r = review();
+        press(&mut r, KeyCode::Right);
+        press(&mut r, KeyCode::Down);
+        press(&mut r, KeyCode::Char(' '));
+        println!("{}", render_to_string(96, 12, |frame| draw(frame, &mut r)));
+        press(&mut r, KeyCode::Enter);
+        println!("{}", render_to_string(96, 16, |frame| draw(frame, &mut r)));
+    }
+
+    fn purge_review() -> Review {
+        let found = |project: &str, kind: &str, bytes, idle: Option<u64>| {
+            let kind = purge::KINDS.iter().find(|k| k.id == kind).unwrap();
+            let project = PathBuf::from(format!("/home/sam/code/{project}"));
+            purge::Found {
+                kind: kind.id,
+                name: kind.name,
+                path: project.join(kind.folder),
+                project,
+                recovery: kind.recovery,
+                bytes,
+                file_count: 5,
+                idle_days: idle,
+                selected: idle.is_some_and(|days| days >= 30),
+            }
+        };
+        let plan = purge::Plan {
+            roots: vec![PathBuf::from("/home/sam/code")],
+            min_idle_days: 30,
+            total_bytes: 5 * GB,
+            item_count: 2,
+            found: vec![
+                found("shop", "node-modules", 4 * GB, Some(400)),
+                found("tool", "rust-target", 3 * GB, Some(2)),
+                found("blog", "node-modules", 2 * GB, Some(3)),
+                found("api", "python-venv", GB, Some(45)),
+            ],
+            skipped: Vec::new(),
+            unreadable: Vec::new(),
+        };
+        Review::for_purge(&plan, PathBuf::from("/home/sam"), None)
+    }
+
+    #[test]
+    fn purge_review_ticks_idle_projects_and_says_how_idle() {
+        let mut r = purge_review();
+        // Only the 4 GB and 1 GB folders belong to idle projects.
+        assert_eq!((r.selected_bytes(), r.selected_count()), (5 * GB, 2));
+        let text = screen(&mut r);
+        assert!(text.contains(" Purge  5.0 GB ticked"), "{text}");
+        assert!(text.contains("Node packages") && text.contains("of 6.0 GB"));
+        assert!(text.contains("Rust build output") && text.contains("slow to rebuild"));
+        // Groups with nothing ticked sort after the others.
+        assert!(text.find("Python environments").unwrap() < text.find("Rust build").unwrap());
+        assert!(text.contains("enter purge") && !text.contains("Clean"));
+
+        press(&mut r, KeyCode::Right); // open Node packages
+        let text = screen(&mut r);
+        assert!(
+            text.contains("~/code/shop/node_modules/  idle 13 months"),
+            "{text}"
+        );
+        assert!(text.contains("~/code/blog/node_modules/  idle 3 days"));
+
+        press(&mut r, KeyCode::Enter);
+        let text = screen(&mut r);
+        assert!(text.contains("Purge 2 items · 5.0 GB?"), "{text}");
+        assert!(text.contains("5.0 GB is moved aside, not deleted"));
+        assert!(text.contains("purge and free all the space now"));
+        let choice = press(&mut r, KeyCode::Enter).unwrap().unwrap();
+        assert_eq!(choice.hold, Hold::Costly);
+        let ids: Vec<&str> = choice.targets.iter().map(|t| t.rule_id.as_str()).collect();
+        assert_eq!(ids, ["node-modules", "python-venv"]);
+        assert!(choice.targets[0].path.ends_with("shop/node_modules"));
+    }
+
+    /// `cargo test -p deskit preview -- --ignored --nocapture`
+    #[test]
+    #[ignore = "prints a preview, asserts nothing"]
+    fn preview_purge() {
+        let mut r = purge_review();
+        press(&mut r, KeyCode::Right);
+        println!("{}", render_to_string(96, 12, |frame| draw(frame, &mut r)));
+        press(&mut r, KeyCode::Enter);
+        println!("{}", render_to_string(96, 16, |frame| draw(frame, &mut r)));
+    }
+
+    #[test]
+    fn quitting_returns_no_choice() {
+        for code in [KeyCode::Char('q'), KeyCode::Esc] {
+            assert!(matches!(press(&mut review(), code), Some(None)));
+        }
+        let mut r = review();
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        press(&mut r, KeyCode::Enter);
+        assert!(matches!(r.on_key(ctrl_c), Some(None)));
+    }
+
+    #[test]
+    fn empty_plan_and_tiny_terminals_draw_without_panicking() {
+        let plan = Plan {
+            total_bytes: 0,
+            item_count: 0,
+            groups: Vec::new(),
+            skipped: Vec::new(),
+        };
+        let mut empty = Review::new(plan, PathBuf::from("/home/sam"), None);
+        assert!(screen(&mut empty).contains("Nothing to clean right now."));
+        assert!(press(&mut empty, KeyCode::Char(' ')).is_none());
+        assert!(press(&mut empty, KeyCode::Enter).is_none());
+
+        let mut r = review();
+        press(&mut r, KeyCode::Enter);
+        for (w, h) in [(1, 1), (10, 3), (40, 6), (300, 8)] {
+            render_to_string(w, h, |frame| draw(frame, &mut r));
+        }
+        render_to_string(30, 5, |frame| {
+            draw_scanning(frame, "App caches", Duration::ZERO)
+        });
+    }
+}

@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/deskitdev/deskit"
+homepage = "https://deskit.dev"
+
+[workspace.dependencies]
+deskit-core = { path = "crates/core", version = "0.1.0" }
+
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+jwalk = "0.9"
+ratatui = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.40"
+tempfile = "3"
+thiserror = "2"
+toml = "1.2.3"
+
+[workspace.lints.rust]
+# This program moves and deletes files. Nothing in it needs to step outside
+# what the compiler can check.
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

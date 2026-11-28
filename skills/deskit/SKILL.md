@@ -1,0 +1,118 @@
+---
+name: deskit
+description: Use the Deskit command-line tool (`dkit`) to see what is using a computer's disk, free space safely, clean build folders out of old projects, check why a machine is slow, and undo a cleanup. Use it when someone says their disk is full, asks what is taking up space, wants caches or node_modules cleared, asks what a past cleanup removed, or wants a folder protected from cleaning. Works on macOS, Windows and Linux. Read this before running any `dkit` command that removes files.
+---
+
+# Deskit
+
+`dkit` cleans a person's own computer. Some of its commands remove files. Your part is to look, show the person what would change in plain terms, and act only on what they agreed to.
+
+If this session has Deskit's MCP tools (`clean_preview`, `purge_preview`, `undo` and others), use those instead of the shell: they enforce the preview step for you. This skill is for driving `dkit` from a shell.
+
+Check it is installed with `dkit --version`. If it is not, say so and stop; do not install it unasked.
+
+## The one rule
+
+**Preview, show, get a yes, then remove.**
+
+1. Run the preview (`--dry-run`). It changes nothing.
+2. Tell the person the total, the largest groups, and what each costs to get back.
+3. Wait for them to agree to that preview. A question such as "why is my disk full?" is not agreement.
+4. Run the command with `--yes`.
+
+Agreement covers what the preview showed. If they want only part of it, narrow the command and preview again before removing.
+
+## Never
+
+- **Never pass `--release`, and never run `dkit release`,** unless the person asks in their own words for the space to be freed for good. Both delete permanently and end undo.
+- **Never run `dkit keep remove`** unless the person asks. It removes a protection they set.
+- **Never remove with `rm`, `find -delete` or similar** what `dkit` skipped or refused. A refusal is the tool's answer; report it.
+- **Never set a different `HOME`** or point `dkit` at another user's files.
+- **Never run `sudo dkit`.** It works on the person's own files and does not need it.
+
+## Commands that only read
+
+Safe to run without asking. Add `--json` to any of them and read the fields rather than the text layout.
+
+| To find out | Run |
+|---|---|
+| What is using the disk | `dkit analyze <folder> --json`, then again on a large entry |
+| What a clean would remove | `dkit clean --dry-run --json` |
+| What a purge would remove | `dkit purge <folder> --dry-run --json` |
+| Why the machine is slow | `dkit status --json` |
+| What past cleanups removed | `dkit history --json`, then `dkit history <run-id> --json` |
+| What is protected | `dkit keep --json` |
+| What the rules cover | `dkit clean --rules --json`, `dkit purge --kinds --json` |
+
+Without `--json` or `--plain`, some commands open a full-screen view when run in a terminal. Always pass one of the two.
+
+## Freeing space
+
+Start from what the person needs. If `dkit status --json` shows plenty of free space, say that cleaning is not needed. If they need a set amount, propose the smallest steps that reach it.
+
+**Clean** covers app caches and logs in known places.
+
+```sh
+dkit clean --dry-run --json
+dkit clean --yes --json
+```
+
+- Each group has a `recovery` cost: `automatic` (rebuilds itself), `download` (fetched again, takes time and bandwidth), `slow` (rebuilt slowly), `never` (gone for good).
+- Only `automatic` rules are on by default. Others appear with `"selected": false`. Offer them with their cost; add one only if the person says so, with `--include <rule-id>`. Leave one out with `--skip <rule-id>`.
+- The preview measures every rule and can take a minute or two.
+
+**Purge** covers build and dependency folders inside projects: `node_modules`, `target`, `.venv` and others.
+
+```sh
+dkit purge <folder> --dry-run --json
+dkit purge <folder> --yes --json
+```
+
+- Always name the folder to look in. It must be inside the home folder.
+- Only projects with no activity for 30 days are selected. `--min-age <days>` changes that; `--min-age 0` selects everything found. Do not lower it unless the person asks.
+- Say which projects are affected. After a purge they must install or build again before working on those projects.
+- To purge only some projects, pass those project folders as the paths.
+
+Offer cheap things first: what rebuilds itself, then what must be downloaded again, and last anything the person might miss. Point out items they would care about even when `dkit` calls them safe, such as a project they mentioned earlier in the conversation.
+
+## What happens to removed files
+
+- Items that rebuild themselves are deleted at once. They cannot be put back, and nothing is lost.
+- Everything else is **held for 7 days**. It still uses disk space during that time, then the space is freed.
+- The result reports both: `freed_bytes` is free now, `held_bytes` is held. Tell the person which is which, so they are not surprised that the disk is not emptier yet.
+
+## Undo
+
+```sh
+dkit undo --json                          # everything the latest run holds
+dkit undo <run-id> --json                 # everything one run holds
+dkit undo <run-id> <path>... --json       # only these items, or what was in these folders
+```
+
+Run ids come from `dkit history --json`. `dkit history <run-id> --json` lists each item of a run with its status. Undo puts items back exactly where they were. It needs no confirmation: it only restores.
+
+To answer "did Deskit delete my file?", look in the history. If no run lists the path, say Deskit has no record of it. Do not go searching the person's folders.
+
+## Protecting something
+
+```sh
+dkit keep add <path>... --json
+```
+
+Nothing on the keep list, or inside a folder on it, is ever cleaned or purged. Use it when the person wants something left alone, then preview again to confirm it is gone from the plan.
+
+## What belongs to the person's own terminal
+
+Give them the command and stop:
+
+- `dkit clean` and `dkit purge` without `--yes`: a list to tick through by hand.
+- `dkit release`: delete held items for good.
+- `dkit keep remove <path>`: remove a protection.
+
+## Reporting
+
+- Lead with the answer, then the few numbers that support it.
+- Quote sizes from `dkit`'s output. Do not measure folders yourself and do not add sizes from different `analyze` calls together: they overlap.
+- After removing, report what was freed, what is held and for how long, and anything in `failed` with its reason. Say that `dkit undo` reverses the held part.
+- If a command fails, with `--json` the error is `{"error": "..."}` on stderr. Report it as it is.
+- Documents, photos, virtual machines and backups are the person's data. `dkit` removes none of them. Report their size and location and let the person decide.

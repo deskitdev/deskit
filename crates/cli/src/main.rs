@@ -1,0 +1,679 @@
+mod mcp;
+mod plain;
+mod tui;
+
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Instant, SystemTime};
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use deskit_core::held::{self, HOLD_PERIOD, Hold, KeepList, Released, Store};
+use deskit_core::{Env, analyze, clean, format, purge, status};
+use serde::Serialize;
+
+use crate::plain::Style;
+
+/// Clean, analyze and monitor your machine.
+#[derive(Parser)]
+#[command(name = "dkit", version, about, arg_required_else_help = true)]
+struct Cli {
+    /// Print machine-readable JSON instead of text.
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Print once as plain text instead of opening the interactive view.
+    #[arg(long, global = true)]
+    plain: bool,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Show CPU, memory, disk, network and the busiest processes.
+    ///
+    /// Opens a live dashboard in a terminal. Prints a single snapshot when
+    /// piped, or with --plain or --json.
+    Status {
+        /// Number of processes to list in the plain and JSON output.
+        #[arg(long, default_value_t = 5)]
+        top: usize,
+    },
+    /// Show what is using disk space under a directory.
+    ///
+    /// Opens an interactive explorer in a terminal. Prints a single report
+    /// when piped, or with --plain or --json.
+    #[command(visible_alias = "analyse")]
+    Analyze {
+        /// Directory to scan. Defaults to the current directory.
+        path: Option<PathBuf>,
+        /// Number of entries to list in the plain output.
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+        /// Number of largest files to list.
+        #[arg(long, default_value_t = 10)]
+        top_files: usize,
+    },
+    /// Remove caches, logs and leftovers that are safe to lose.
+    ///
+    /// In a terminal this opens a list to review and untick before anything
+    /// happens. What rebuilds itself is freed at once. Anything that costs
+    /// time or bandwidth to get back is moved aside instead: `dkit undo` puts
+    /// it back for 7 days, after which its space is freed.
+    Clean(CleanArgs),
+    /// Remove build and dependency folders from projects you have not
+    /// touched lately.
+    ///
+    /// Looks under the given folders (the current one by default) for
+    /// folders such as node_modules, target and .venv that a tool can make
+    /// again. They are moved aside, not deleted: `dkit undo` puts them back
+    /// for 7 days. In a terminal this opens a list to review first.
+    Purge(PurgeArgs),
+    /// Put back what a clean or purge moved aside.
+    ///
+    /// On its own this puts back everything the latest run is holding. Name
+    /// a run and one or more paths to put back only those.
+    Undo {
+        /// Run to undo, as listed by `dkit history`. Defaults to the latest.
+        run: Option<String>,
+        /// Only put back these: an item the run holds, or a folder with held
+        /// items inside it. `dkit history <run>` lists them.
+        #[arg(value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
+    /// List past cleans and purges and whether they can still be undone.
+    History {
+        /// Show one run in full: every item, and what became of it.
+        run: Option<String>,
+    },
+    /// Show or change the keep list: what must never be cleaned.
+    ///
+    /// Nothing on the list, inside a folder on it, or containing something on
+    /// it is ever cleaned, whatever the rules say.
+    Keep {
+        #[command(subcommand)]
+        action: Option<KeepAction>,
+    },
+    /// Run as a server for AI assistants (Model Context Protocol).
+    ///
+    /// An assistant can then look at this machine, preview a clean or purge,
+    /// carry it out once you agree, and undo it. It cannot release held
+    /// items: making a removal final stays with you.
+    Mcp,
+    /// Delete what earlier cleans are holding. Frees the space, ends undo.
+    Release {
+        /// Run to release, as listed by `dkit history`. Defaults to all.
+        run: Option<String>,
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeepAction {
+    /// Never clean these folders or files.
+    Add {
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
+    /// Allow these to be cleaned again.
+    Remove {
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
+}
+
+#[derive(clap::Args)]
+struct PurgeArgs {
+    /// Folders to look in. Defaults to the current folder.
+    #[arg(value_name = "PATH")]
+    paths: Vec<PathBuf>,
+    /// Show what would be removed without changing anything.
+    #[arg(long, conflicts_with_all = ["yes", "release", "hold"])]
+    dry_run: bool,
+    /// Purge without the review screen. Needed when not in a terminal.
+    #[arg(long, short)]
+    yes: bool,
+    /// Free all the space straight away. Nothing can be undone.
+    #[arg(long, requires = "yes")]
+    release: bool,
+    /// Hold everything for undo, including what rebuilds itself.
+    #[arg(long, requires = "yes", conflicts_with = "release")]
+    hold: bool,
+    /// Only select projects with no activity for this many days. 0 selects
+    /// every build folder found.
+    #[arg(long, value_name = "DAYS", default_value_t = 30)]
+    min_age: u32,
+    /// With --dry-run, list every folder instead of the largest few.
+    #[arg(long, requires = "dry_run")]
+    all: bool,
+    /// List the kinds of folder purge looks for, then exit.
+    #[arg(long)]
+    kinds: bool,
+}
+
+#[derive(clap::Args)]
+struct CleanArgs {
+    /// Show what would be removed without changing anything.
+    #[arg(long, conflicts_with_all = ["yes", "release", "hold"])]
+    dry_run: bool,
+    /// Clean without the review screen. Needed when not in a terminal.
+    #[arg(long, short)]
+    yes: bool,
+    /// Free all the space straight away. Nothing can be undone.
+    #[arg(long, requires = "yes")]
+    release: bool,
+    /// Hold everything for undo, including what rebuilds itself.
+    #[arg(long, requires = "yes", conflicts_with = "release")]
+    hold: bool,
+    /// Also run a rule that is off by default. Can be repeated.
+    #[arg(long, value_name = "RULE")]
+    include: Vec<String>,
+    /// Leave a rule out. Can be repeated.
+    #[arg(long, value_name = "RULE")]
+    skip: Vec<String>,
+    /// With --dry-run, list every item instead of the largest few per rule.
+    #[arg(long, requires = "dry_run")]
+    all: bool,
+    /// List the cleanup rules and what they cover, then exit.
+    #[arg(long)]
+    rules: bool,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let json = cli.json;
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            if json {
+                eprintln!("{}", serde_json::json!({ "error": format!("{err:#}") }));
+            } else {
+                eprintln!("error: {err:#}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// What kind of output the caller asked for.
+#[derive(Clone, Copy)]
+struct Mode {
+    json: bool,
+    /// A person is at a terminal and has not asked for one-shot output.
+    interactive: bool,
+}
+
+fn run(cli: Cli) -> Result<()> {
+    // Agents, scripts and pipes get plain output; only a person at a terminal
+    // gets the interactive view.
+    let mode = Mode {
+        json: cli.json,
+        interactive: !cli.json && !cli.plain && std::io::stdout().is_terminal(),
+    };
+    match cli.command {
+        Command::Status { .. } if mode.interactive => tui::status::run(),
+        Command::Status { top } => {
+            let snap = status::snapshot(top)?;
+            emit(mode, &snap, || {
+                plain::status::render(&snap, Style::detect())
+            })
+        }
+        Command::Analyze {
+            path, top_files, ..
+        } if mode.interactive => tui::analyze::run(
+            path.unwrap_or_else(|| PathBuf::from(".")),
+            analyze::Options { top_files },
+        ),
+        Command::Analyze {
+            path,
+            limit,
+            top_files,
+        } => {
+            let root = path.unwrap_or_else(|| PathBuf::from("."));
+            let report = analyze::scan(&root, &analyze::Options { top_files })?;
+            // JSON consumers get every entry; --limit only trims the text view.
+            emit(mode, &report, || {
+                plain::analyze::render(&report, limit, Style::detect())
+            })
+        }
+        Command::Clean(args) => run_clean(mode, args),
+        Command::Purge(args) => run_purge(mode, args),
+        Command::Undo { run, paths } => {
+            let env = Env::from_system()?;
+            let here = std::env::current_dir()?;
+            let only = paths
+                .iter()
+                .map(|path| held::full_path(path, &here))
+                .collect::<deskit_core::Result<Vec<PathBuf>>>()?;
+            let store = Store::for_env(&env);
+            let restored = held::restore_only(run.as_deref(), &only, &env, &store)?;
+            emit(mode, &restored, || {
+                plain::runs::render_restored(&restored, env.home(), Style::detect())
+            })
+        }
+        Command::History { run: Some(id) } => {
+            let env = Env::from_system()?;
+            let run = Store::for_env(&env).load(&id)?;
+            emit(mode, &run, || {
+                plain::runs::render_run(&run, env.home(), SystemTime::now(), Style::detect())
+            })
+        }
+        Command::History { run: None } => {
+            let env = Env::from_system()?;
+            let runs = Store::for_env(&env).history()?;
+            emit(mode, &runs, || {
+                plain::runs::render_history(&runs, SystemTime::now(), Style::detect())
+            })
+        }
+        Command::Keep { action } => run_keep(mode, action),
+        Command::Mcp => mcp::run(),
+        Command::Release { run, yes } => run_release(mode, run, yes),
+    }
+}
+
+/// JSON shape for `dkit keep`: the list as it now stands, and what this
+/// command did to it.
+#[derive(Serialize)]
+struct Kept<'a> {
+    #[serde(flatten)]
+    list: &'a KeepList,
+    added: &'a [PathBuf],
+    removed: &'a [PathBuf],
+    /// Paths given that changed nothing: already listed, or not on the list.
+    unchanged: &'a [PathBuf],
+}
+
+fn run_keep(mode: Mode, action: Option<KeepAction>) -> Result<()> {
+    let env = Env::from_system()?;
+    let mut list = KeepList::load(&env)?;
+    let here = std::env::current_dir()?;
+    let (mut added, mut removed, mut unchanged) = (Vec::new(), Vec::new(), Vec::new());
+    match action {
+        None => {}
+        Some(KeepAction::Add { paths }) => {
+            for path in paths {
+                let (stored, new) = list.add(&path, &here)?;
+                if new { &mut added } else { &mut unchanged }.push(stored);
+            }
+        }
+        Some(KeepAction::Remove { paths }) => {
+            for path in paths {
+                match list.remove(&path, &here)? {
+                    Some(stored) => removed.push(stored),
+                    None => unchanged.push(here.join(path)),
+                }
+            }
+        }
+    }
+    if !added.is_empty() || !removed.is_empty() {
+        list.save()?;
+    }
+    emit(
+        mode,
+        &Kept {
+            list: &list,
+            added: &added,
+            removed: &removed,
+            unchanged: &unchanged,
+        },
+        || {
+            plain::clean::render_keep(
+                &plain::clean::KeepReport {
+                    paths: &list.paths,
+                    added: &added,
+                    removed: &removed,
+                    unchanged: &unchanged,
+                    home: env.home(),
+                },
+                Style::detect(),
+            )
+        },
+    )
+}
+
+/// Prints `value` as JSON, or the text from `render`.
+fn emit<T: Serialize>(mode: Mode, value: &T, render: impl FnOnce() -> String) -> Result<()> {
+    if mode.json {
+        println!("{}", serde_json::to_string_pretty(value)?);
+    } else {
+        print!("{}", render());
+    }
+    Ok(())
+}
+
+/// JSON shape for `clean --dry-run`: the plan, marked so a reader cannot
+/// mistake it for a record of files that were removed.
+#[derive(Serialize)]
+struct DryRun<'a> {
+    dry_run: bool,
+    #[serde(flatten)]
+    plan: &'a clean::Plan,
+}
+
+/// JSON shape for a clean that was carried out.
+#[derive(Serialize)]
+struct Cleaned<'a> {
+    dry_run: bool,
+    #[serde(flatten)]
+    outcome: &'a held::Outcome,
+    /// True when nothing is being held, so the run cannot be undone.
+    released: bool,
+    /// Older runs released along the way because their undo period had ended.
+    expired: &'a [Released],
+}
+
+fn run_clean(mode: Mode, args: CleanArgs) -> Result<()> {
+    let rules = clean::rules::builtin();
+    if args.rules {
+        return emit(mode, &rules, || {
+            plain::clean::render_rules(&rules, Style::detect())
+        });
+    }
+
+    let env = Env::from_system()?;
+    let keep = KeepList::load(&env)?;
+    let env = env.with_keep(keep.paths);
+    let options = clean::Options {
+        include: args.include,
+        skip: args.skip,
+        selected_only: false,
+    };
+    // Free space is a nicety; every report is still useful without it.
+    let disk = || status::disk_for(env.home()).ok().flatten();
+
+    if args.dry_run {
+        let started = Instant::now();
+        let plan = scan(mode, &rules, &env, &options)?;
+        let disk = disk();
+        return emit(
+            mode,
+            &DryRun {
+                dry_run: true,
+                plan: &plan,
+            },
+            || {
+                let context = plain::clean::Context {
+                    home: env.home(),
+                    all: args.all,
+                    elapsed: Some(started.elapsed()),
+                    disk: disk.as_ref(),
+                };
+                plain::clean::render(&plan, &context, Style::detect())
+            },
+        );
+    }
+
+    let (targets, hold) = if args.yes {
+        (
+            scan(mode, &rules, &env, &options)?.selected_targets(),
+            hold_from(args.release, args.hold),
+        )
+    } else if mode.interactive {
+        match tui::clean::run(rules.clone(), env.clone(), options, disk())? {
+            Some(choice) => (choice.targets, choice.hold),
+            None => {
+                println!("Nothing was changed.");
+                return Ok(());
+            }
+        }
+    } else {
+        anyhow::bail!(
+            "cleaning moves files, so it needs a go-ahead when no one is at the terminal. \
+             Preview with `dkit clean --dry-run`, then run `dkit clean --yes`. Nothing was changed."
+        );
+    };
+
+    let labels: Vec<(&str, &str)> = rules
+        .iter()
+        .map(|rule| (rule.id.as_str(), rule.name.as_str()))
+        .collect();
+    carry_out(
+        mode,
+        &env,
+        &targets,
+        hold,
+        plain::runs::CLEAN,
+        &labels,
+        clean::execute,
+    )
+}
+
+/// What `clean::execute` and `purge::execute` have in common.
+type Execute =
+    fn(&[held::Target], &Env, &Store, Hold, SystemTime) -> deskit_core::Result<held::Outcome>;
+
+/// Moves `targets` with `execute` and reports what happened. Shared by every
+/// command that takes files away, so they all record, hold and report alike.
+fn carry_out(
+    mode: Mode,
+    env: &Env,
+    targets: &[held::Target],
+    hold: Hold,
+    wording: plain::runs::Wording,
+    labels: &[(&str, &str)],
+    execute: Execute,
+) -> Result<()> {
+    let store = Store::for_env(env);
+    let now = SystemTime::now();
+    // Earlier runs whose undo period is over give their space back now.
+    let expired = store.release_older_than(HOLD_PERIOD, now)?;
+    let outcome = execute(targets, env, &store, hold, now)?;
+    let record = match &outcome.run_id {
+        Some(id) => Some(store.load(id)?),
+        None => None,
+    };
+    let disk = status::disk_for(env.home()).ok().flatten();
+    emit(
+        mode,
+        &Cleaned {
+            dry_run: false,
+            outcome: &outcome,
+            released: outcome.moved_count > 0 && outcome.held_count == 0,
+            expired: &expired,
+        },
+        || {
+            plain::runs::render_clean(
+                &plain::runs::CleanReport {
+                    wording,
+                    outcome: &outcome,
+                    run: record.as_ref(),
+                    expired: &expired,
+                    labels,
+                    home: env.home(),
+                    disk: disk.as_ref(),
+                },
+                Style::detect(),
+            )
+        },
+    )
+}
+
+/// The hold policy asked for on the command line.
+fn hold_from(release: bool, hold: bool) -> Hold {
+    match (release, hold) {
+        (true, _) => Hold::Nothing,
+        (_, true) => Hold::Everything,
+        _ => Hold::Costly,
+    }
+}
+
+/// JSON shape for `purge --dry-run`, marked like a clean preview.
+#[derive(Serialize)]
+struct PurgeDryRun<'a> {
+    dry_run: bool,
+    #[serde(flatten)]
+    plan: &'a purge::Plan,
+}
+
+fn run_purge(mode: Mode, args: PurgeArgs) -> Result<()> {
+    if args.kinds {
+        return emit(mode, &purge::KINDS, || {
+            plain::purge::render_kinds(purge::KINDS, Style::detect())
+        });
+    }
+
+    let env = Env::from_system()?;
+    let keep = KeepList::load(&env)?;
+    let env = env.with_keep(keep.paths);
+    let roots = if args.paths.is_empty() {
+        vec![std::env::current_dir()?]
+    } else {
+        args.paths
+    };
+    let options = purge::Options {
+        min_idle_days: args.min_age,
+        ..purge::Options::default()
+    };
+    let disk = || status::disk_for(env.home()).ok().flatten();
+
+    if args.dry_run {
+        let started = Instant::now();
+        let plan = scan_projects(mode, &roots, &env, &options)?;
+        let disk = disk();
+        return emit(
+            mode,
+            &PurgeDryRun {
+                dry_run: true,
+                plan: &plan,
+            },
+            || {
+                let context = plain::purge::Context {
+                    home: env.home(),
+                    all: args.all,
+                    elapsed: Some(started.elapsed()),
+                    disk: disk.as_ref(),
+                };
+                plain::purge::render(&plan, &context, Style::detect())
+            },
+        );
+    }
+
+    let (targets, hold) = if args.yes {
+        (
+            scan_projects(mode, &roots, &env, &options)?.selected_targets(),
+            hold_from(args.release, args.hold),
+        )
+    } else if mode.interactive {
+        match tui::clean::run_purge(roots, env.clone(), options, disk())? {
+            Some(choice) => (choice.targets, choice.hold),
+            None => {
+                println!("Nothing was changed.");
+                return Ok(());
+            }
+        }
+    } else {
+        anyhow::bail!(
+            "purging moves folders, so it needs a go-ahead when no one is at the terminal. \
+             Preview with `dkit purge --dry-run`, then run `dkit purge --yes`. Nothing was changed."
+        );
+    };
+
+    let labels: Vec<(&str, &str)> = purge::KINDS.iter().map(|k| (k.id, k.name)).collect();
+    carry_out(
+        mode,
+        &env,
+        &targets,
+        hold,
+        plain::runs::PURGE,
+        &labels,
+        purge::execute,
+    )
+}
+
+/// Finds build folders, saying where the search is on stderr when a person
+/// is there to read it.
+fn scan_projects(
+    mode: Mode,
+    roots: &[PathBuf],
+    env: &Env,
+    options: &purge::Options,
+) -> Result<purge::Plan> {
+    let narrate = !mode.json && std::io::stderr().is_terminal();
+    let mut last = Instant::now();
+    let plan = purge::plan_with_progress(roots, env, options, SystemTime::now(), &mut |dir| {
+        // A scan visits thousands of folders; naming each would only flicker.
+        if narrate && last.elapsed().as_millis() >= 80 {
+            last = Instant::now();
+            let shown = plain::squeeze(&plain::tilde(dir, env.home()), 60);
+            eprint!("\r\x1b[2K  Scanning {shown}…");
+        }
+    });
+    if narrate {
+        eprint!("\r\x1b[2K");
+    }
+    Ok(plan?)
+}
+
+/// Builds the plan, saying what is being scanned on stderr (so it never
+/// mixes with the report) when a person is there to read it.
+fn scan(
+    mode: Mode,
+    rules: &[clean::Rule],
+    env: &Env,
+    options: &clean::Options,
+) -> Result<clean::Plan> {
+    let narrate = !mode.json && std::io::stderr().is_terminal();
+    let plan = clean::plan_with_progress(rules, env, options, SystemTime::now(), &mut |rule| {
+        if narrate {
+            eprint!("\r\x1b[2K  Scanning {}…", rule.name);
+        }
+    });
+    if narrate {
+        eprint!("\r\x1b[2K");
+    }
+    Ok(plan?)
+}
+
+fn run_release(mode: Mode, run: Option<String>, yes: bool) -> Result<()> {
+    let env = Env::from_system()?;
+    let store = Store::for_env(&env);
+    let ids: Vec<String> = match run {
+        // Loading first turns a mistyped id into a clear error before asking.
+        Some(id) => vec![store.load(&id)?.id],
+        None => store
+            .history()?
+            .into_iter()
+            .filter(|r| r.state == held::RunState::Held)
+            .map(|r| r.id)
+            .collect(),
+    };
+    let held: u64 = ids
+        .iter()
+        .filter_map(|id| store.load(id).ok())
+        .map(|r| r.held_bytes())
+        .sum();
+
+    if !ids.is_empty() && !yes {
+        if !mode.interactive {
+            anyhow::bail!(
+                "releasing deletes held files for good, so it needs `--yes` when no one is at the \
+                 terminal. Nothing was changed."
+            );
+        }
+        print!(
+            "  Delete {} held by {}? This cannot be undone. [y/N] ",
+            format::bytes(held),
+            plain::plural(ids.len() as u64, "clean", "cleans")
+        );
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+            println!("  Nothing was changed.");
+            return Ok(());
+        }
+    }
+
+    let released = ids
+        .iter()
+        .map(|id| store.release(id))
+        .collect::<deskit_core::Result<Vec<Released>>>()?;
+    emit(mode, &released, || {
+        plain::runs::render_released(&released, Style::detect())
+    })
+}

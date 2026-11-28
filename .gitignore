@@ -1,0 +1,17 @@
+/target
+node_modules
+dist
+.DS_Store
+*.log
+.env
+.env.*
+
+# Planning notes belong in the private repo, never here.
+.docs/
+
+# IDE
+.idea/
+.vscode/
+
+# Personal, machine-specific agent notes
+CLAUDE.local.md

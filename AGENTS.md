@@ -1,0 +1,111 @@
+# Working on Deskit
+
+Guidance for AI coding agents, and a fair summary for human contributors too.
+
+Deskit is a cross-platform system toolkit in Rust: cleanup, disk analysis and system monitoring. The command-line binary is `dkit`. User documentation is in [`docs/`](docs/README.md).
+
+## Commands
+
+```sh
+cargo build
+cargo test                 # must pass before you call a change done
+cargo clippy --all-targets # must be clean
+cargo fmt
+cargo test -p deskit preview -- --ignored --nocapture   # print the interactive screens as text
+```
+
+Run the binary with `cargo run -p deskit -- <args>` or `./target/debug/dkit <args>`.
+
+## Safety rules
+
+This program moves and deletes files on real machines. These rules are not negotiable.
+
+1. **Never run a real clean against a real home folder.** The same goes for any later command that removes files, such as a purge of project build folders: never against real folders without telling the owner first and getting a go-ahead. `dkit clean --dry-run` is safe anywhere. For `clean --yes`, `undo` and `release`, point `HOME` and `TMPDIR` at a scratch folder holding fake files:
+
+   ```sh
+   HOME=/path/to/fakehome TMPDIR=/path/to/fakehome/tmp ./target/debug/dkit clean --yes
+   ```
+
+2. **Do not weaken [`guard.rs`](crates/core/src/clean/guard.rs) to make a rule work.** The guard decides what can never be cleaned, and no rule may override it. A new exception is a design decision: keep it as narrow as possible, and add tests both for what it allows and for the near misses that must stay refused.
+
+3. **Tests never touch the real system.** Filesystem tests use `tempfile` and a hand-built `Env`. End-to-end tests run the binary with `HOME` set to a temp folder. No test may resolve a rule against the actual home folder.
+
+4. **Purge has its own limits, in [`purge/`](crates/core/src/purge), and they are held to the same standard as the guard.** Purge works under Documents and Desktop, where clean may never go, so it only takes a folder with a known name that still has proof a tool made it. Never add a kind that a name alone can match, and test the near misses.
+
+5. **The MCP server must not gain a way to make a removal final.** In [`mcp/tools.rs`](crates/cli/src/mcp/tools.rs): no release tool, no way to skip holding, no way to shorten the keep list, and removing only by a token from a preview. A test enforces the first three; keep it passing rather than editing it.
+
+6. **Cleanup rules and purge kinds come from first-hand observation.** Do not copy code or rule lists from other cleanup tools. Describe where you verified a location in the pull request.
+
+7. **Ask before every commit or pull request,** and add no AI attribution to either. Commit messages are short: a Conventional Commits subject, and a few terse bullets only when the reason is not obvious from the diff.
+
+## Layout
+
+```
+crates/core          deskit-core: all logic. No UI, no printing.
+├── rules/*.toml     cleanup rules, one file per OS
+└── src/
+    ├── env.rs       Env: home, known locations, the keep list as loaded
+    ├── status.rs    system monitoring
+    ├── analyze.rs   disk usage scan (read-only)
+    ├── fsutil.rs    size measuring shared by analyze, clean and purge
+    ├── held/        shared by every command that removes files
+    │   ├── mod.rs       the checked move, hold policy, undo
+    │   ├── store.rs     held runs, history, release
+    │   └── keep.rs      the user's keep list file
+    ├── clean/       caches and logs in known places
+    │   ├── mod.rs       plan(): what a clean would do
+    │   ├── rules.rs     rule format and parsing
+    │   ├── pattern.rs   rule path patterns
+    │   ├── guard.rs     what can never be cleaned
+    │   └── execute.rs   execute(): the guard applied to the shared move
+    └── purge/       build folders inside projects
+        ├── mod.rs       plan() and execute()
+        ├── kinds.rs     the folder kinds and the proof each needs
+        └── location.rs  where a build folder may be
+crates/cli           deskit: the dkit binary
+├── src/
+│   ├── main.rs      arguments, dispatch, JSON shapes
+│   ├── mcp/         `dkit mcp`: the server for AI assistants and its tools
+│   ├── plain/       one-shot text reports
+│   └── tui/         interactive screens
+└── tests/cli.rs     end-to-end: the real binary against a throwaway home
+skills/deskit        SKILL.md: instructions for agents driving dkit from a shell
+llms.txt             map of the docs for AI tools
+```
+
+## Conventions
+
+- **Core returns data and never prints.** New features go into `crates/core` first, then get a thin layer in the CLI.
+- **A command that removes files gets its own folder in core** with its own limits, and moves things only through `held::execute_checked`. It never deletes in place.
+- **Every result type derives `Serialize`**, and every command supports `--json`.
+- **Rendering is pure.** Text reports return a `String`; interactive screens draw from state. Both are tested without a terminal (`Style::plain()`, ratatui's `TestBackend`).
+- **Environment and time are passed in.** Use `Env` instead of reading the home folder directly, and take `now: SystemTime` wherever age matters, so behaviour is testable.
+- **Anything that changes files needs a go-ahead** outside a terminal (`--yes`), supports a preview, and reports exactly what it left alone and why.
+- **Errors** use `thiserror` in core with messages a user can act on, and `anyhow` in the CLI.
+- **User-facing text is plain and specific.** Say what happened. No alarm, no exaggeration.
+- **Text output fits the terminal width.** Tests check line widths; shorten long paths with `squeeze`.
+- **Comments explain why**, not what the code does.
+
+## Adding a cleanup rule
+
+1. Add it to the right file in `crates/core/rules/`. Every rule needs a `recovery` value stating what removal costs the user.
+2. Only `recovery = "automatic"` rules may be on by default. Anything with a cost (`download`, `slow`, `never`) must have `default = false`; a test enforces this.
+3. If the app may be running while its files are removed, set `idle_minutes`.
+4. Check it with `dkit clean --rules` and `dkit clean --dry-run`.
+5. If the guard refuses the location, stop and reconsider rather than loosening the guard.
+
+## Things that have gone wrong before
+
+- **Dependency APIs are newer than you may assume.** In `sysinfo` 0.40, constructors and getters such as `System::name()` return `Result`, and per-core load is `Cpu::usage()`. In `ratatui` 0.30, use `ratatui::init()` / `restore()` and `row_highlight_style`; crossterm is re-exported as `ratatui::crossterm`. Read the source under `~/.cargo/registry/src/` rather than guessing.
+- **`cargo fmt` reflows code**, so a scripted search-and-replace can silently miss. Confirm that scripted edits landed.
+- **A folder's modified time is not the age of its contents.** `fsutil::measure` reports the newest file inside.
+- **Raw terminal captures split words**, because only changed cells are redrawn. Assert on `TestBackend` output instead.
+- **A pseudo-terminal from `script` starts at size 0×0.** Set one first: `script -q out sh -c "stty rows 30 cols 110; exec dkit status"`.
+- **macOS**: `~/.Trash` cannot be read without Full Disk Access, and `/` and `/System/Volumes/Data` are the same disk.
+
+## Before you finish
+
+1. `cargo fmt`, `cargo clippy --all-targets`, `cargo test`.
+2. Run the command you changed, against a fake home if it changes files.
+3. Update the matching page in `docs/commands/` when behaviour a user sees has changed. A new command gets a page there, a row in `docs/README.md` and a line in `llms.txt`. If it changes what an agent should do, update `skills/deskit/SKILL.md` and the MCP tools too.
+4. Platforms: only macOS has been exercised on a real machine so far. Say which platforms you tested.

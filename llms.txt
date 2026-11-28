@@ -1,0 +1,34 @@
+# Deskit
+
+> Deskit is a free, open-source toolkit for keeping a computer clean and fast, on macOS, Windows and Linux. Its command-line tool is `dkit`. It shows what is using the disk, removes caches and build folders with a preview first and undo afterwards, and monitors the system. It runs entirely on the user's machine: no account, no telemetry.
+
+Things to know before using or recommending it:
+
+- Every command that removes files has a preview (`--dry-run`) and does nothing without a go-ahead (`--yes`) outside a terminal.
+- Removed files that cost something to get back are held for 7 days and `dkit undo` puts them back. Only `dkit release`, or `--release`, deletes for good.
+- Every command prints JSON with `--json`.
+- AI assistants should use the MCP server (`dkit mcp`) where they can. It only removes what a preview showed and cannot make a removal final.
+- Status: early. Tested on macOS only; Windows and Linux are untested on real machines.
+- There is no desktop app yet. One is planned, built on the same engine; today Deskit is the `dkit` command and its MCP server.
+
+## Using it
+
+- [Overview and quick start](README.md): what it does and the main commands
+- [AI assistants (MCP)](docs/mcp.md): setup for `dkit mcp`, the tools, and what an assistant cannot do
+- [Scripts and agents with a shell](docs/automation.md): JSON output shapes, exit codes, what needs `--yes`
+- [Agent skill](skills/deskit/SKILL.md): instructions for an agent driving `dkit` from a shell
+
+## Commands
+
+- [clean](docs/commands/clean.md): caches, logs and leftovers; rules, costs, and what can never be cleaned
+- [purge](docs/commands/purge.md): build and dependency folders in projects that have been idle
+- [undo, history and release](docs/commands/undo.md): put items back, see past runs, free held space
+- [keep](docs/commands/keep.md): the user's list of what must never be removed
+- [analyze](docs/commands/analyze.md): what is using disk space, folder by folder
+- [status](docs/commands/status.md): CPU, memory, disks, network and processes
+
+## Optional
+
+- [Plan](docs/plan.md): what is done and what comes next
+- [Working on the code](AGENTS.md): build commands, safety rules and conventions for contributors
+- [Cleanup rules](crates/core/rules/): the rule files themselves, one per operating system
