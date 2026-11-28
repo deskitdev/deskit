@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::time::SystemTime;
 
 use crate::{Error, Result};
 
@@ -174,6 +176,22 @@ pub(crate) fn abs(text: &str) -> PathBuf {
     } else {
         PathBuf::from(text)
     }
+}
+
+#[cfg(test)]
+/// Sets when a file or folder was last changed. Windows needs a folder to
+/// be opened in a particular way before it lets its times be set.
+pub(crate) fn set_modified(path: &Path, time: SystemTime) {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS for folders.
+        options.access_mode(0x0100).custom_flags(0x0200_0000);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options.open(path).unwrap().set_modified(time).unwrap();
 }
 
 #[cfg(test)]

@@ -529,17 +529,11 @@ mod tests {
             "code/old/node_modules",
             "code/old/node_modules/pkg",
         ] {
-            fs::File::open(home.path.join(dir))
-                .unwrap()
-                .set_modified(now - DAY * 90)
-                .unwrap();
+            crate::env::set_modified(&home.path.join(dir), now - DAY * 90);
         }
 
         // Git's own folder was just created; only its files show the commit.
-        fs::File::open(home.path.join("code/committed/.git"))
-            .unwrap()
-            .set_modified(now - DAY * 90)
-            .unwrap();
+        crate::env::set_modified(&home.path.join("code/committed/.git"), now - DAY * 90);
 
         let plan = home.plan(&Options::default(), SystemTime::now());
 

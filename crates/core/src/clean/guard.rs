@@ -273,14 +273,21 @@ mod tests {
             "/home/sam/Documents/Project/Cache",
             "/home/sam/Library/Preferences/App/Cache",
             "/home/sam/Library/Containers/App/Cache",
-            // Deskit's own records, whatever the folder is called.
-            "/home/sam/Library/Application Support/Deskit/Cache",
-            "/home/sam/Library/Application Support/Deskit/logs",
         ] {
             assert_eq!(
                 g.check(&abs(bad)),
                 Err("inside a protected folder"),
                 "{bad}"
+            );
+        }
+        // Deskit's own records, wherever this system keeps them and whatever
+        // the folder inside is called.
+        let own = Env::new(abs("/home/sam")).data_dir();
+        for name in ["Cache", "logs"] {
+            assert_eq!(
+                g.check(&own.join(name)),
+                Err("inside a protected folder"),
+                "{name}"
             );
         }
     }

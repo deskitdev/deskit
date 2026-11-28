@@ -373,7 +373,7 @@ mod tests {
                         .strip_prefix(&home.path)
                         .unwrap()
                         .to_string_lossy()
-                        .into_owned(),
+                        .replace('\\', "/"),
                     s.reason.as_str(),
                 )
             })
@@ -659,7 +659,7 @@ mod tests {
                     .strip_prefix(&home.path)
                     .unwrap()
                     .to_string_lossy()
-                    .into_owned()
+                    .replace('\\', "/")
             })
             .collect();
         assert_eq!(found, ["Library/Application Support/Quiet/Cache"]);

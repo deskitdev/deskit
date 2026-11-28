@@ -191,10 +191,14 @@ mod tests {
             list.remove(Path::new("never-added"), &home.path).unwrap(),
             None
         );
-        assert!(matches!(
-            list.add(Path::new("missing/../../x"), &home.path),
-            Err(Error::InvalidKeepPath(_))
-        ));
+        // Unix cannot follow `..` out of a folder that is not there. Windows
+        // works such a path out without looking, so there it is simply a path.
+        if cfg!(unix) {
+            assert!(matches!(
+                list.add(Path::new("missing/../../x"), &home.path),
+                Err(Error::InvalidKeepPath(_))
+            ));
+        }
         assert!(list.paths.is_empty());
     }
 
