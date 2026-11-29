@@ -29,7 +29,7 @@ What Deskit does today and what comes next. Order may change; there are no dates
 | Feature | What it will do |
 |---|---|
 | Uninstall on Windows and Linux | The same, for the other two systems |
-| Desktop app | A graphical app built on the same engine |
+| Desktop app | A graphical app on the same engine: a live system monitor in the menu bar or system tray, a visual disk explorer, and cleanup with the same review, hold and undo |
 | Install packages | Homebrew, winget and install scripts; signed builds |
 
 ## Later

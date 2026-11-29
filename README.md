@@ -1,51 +1,78 @@
-# Deskit
+<div align="center">
+  <h1>Deskit</h1>
+  <p><em>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI, with a desktop app on the way.</em></p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
+    <img src="https://img.shields.io/badge/built%20with-Rust-orange?style=flat-square" alt="Built with Rust">
+  </p>
+</div>
 
-Clean, analyze and monitor your computer from the terminal. Works on macOS, Windows and Linux. The command is `dkit`.
+```
+  Clean preview                                         nothing has been removed
 
-- **See before you remove.** Every cleanup has a preview and a list you can untick.
-- **Undo.** Anything that costs time or bandwidth to get back is held for 7 days, not deleted.
-- **Made for people and for AI assistants.** Every command has JSON output, and `dkit mcp` lets an assistant clean for you, while anything you could miss stays held for 7 days.
-- **Private.** No account, no telemetry. Everything runs on your machine.
+  57.7 MB can be freed · 3 items · scanned in 0.0s
+  ████████████████████████████████████████████████████████████████████▓▓▓▓
+  █ App caches 54.5 MB   ▓ App logs 3.1 MB
 
-A desktop app built on the same engine is coming soon. Until then, Deskit is the `dkit` command and its server for AI assistants.
+  App caches · rebuilds itself                                 54.5 MB · 2 items
+    41.9 MB  ██████████████  ~/Library/Caches/com.example.browser/
+    12.6 MB  ████▎░░░░░░░░░  ~/Library/Caches/com.example.editor/
+```
+
+## Features
+
+- **Clean**: app caches, logs and leftovers, as a list you can untick before anything is removed.
+- **Purge**: build folders (`node_modules`, `target`, `.venv`, ...) in projects you have not touched lately.
+- **Uninstall**: an app together with what it left behind (macOS).
+- **Analyze**: what is using disk space, folder by folder, with sizes filling in live.
+- **Status**: live CPU, memory, disks, network and the busiest processes.
+- **Undo**: anything that costs time or bandwidth to get back is held for 7 days, not deleted.
+- **AI assistants**: a built-in MCP server and plugins for Claude Code, Codex and Gemini CLI. Ask in your own words; anything you could miss stays held.
+- **Private**: no account, no telemetry. Everything runs on your machine.
 
 > Early version. Tested on macOS only so far. The Windows and Linux code and rules exist and pass the tests, but have not been run on real machines.
 
-## Build
+## Desktop app: coming soon
 
-Needs [Rust](https://rustup.rs) 1.95 or newer.
+A desktop app on the same engine is in the works: a live system monitor that sits in the menu bar or system tray (CPU, memory, disks, network at a glance), a visual disk explorer, and cleanup with the same review, hold and undo, a click away. Until it ships, Deskit is the `dkit` command and its server for AI assistants.
 
-```sh
-cargo build --release
-./target/release/dkit --help
-```
+## Quick start
 
-The examples below assume `dkit` is on your `PATH`.
-
-## Commands
-
-| Command | What it does |
-|---|---|
-| `dkit` | Opens a menu of the commands below |
-| [`dkit status`](docs/commands/status.md) | Live view of CPU, memory, disks, network and processes |
-| [`dkit analyze <folder>`](docs/commands/analyze.md) | What is using disk space, folder by folder |
-| [`dkit clean`](docs/commands/clean.md) | Removes app caches, logs and leftovers |
-| [`dkit purge <folder>`](docs/commands/purge.md) | Removes build folders (`node_modules`, `target`, `.venv`, ...) from projects you have not touched lately |
-| [`dkit uninstall`](docs/commands/uninstall.md) | Removes an app together with what it left behind (macOS) |
-| [`dkit undo`, `history`, `release`](docs/commands/undo.md) | Puts removed items back, lists past runs, frees held space |
-| [`dkit keep`](docs/commands/keep.md) | Your own list of what must never be removed |
-| [`dkit mcp`](docs/mcp.md) | The server an AI assistant starts to use Deskit. Not typed by hand |
-
-In a terminal, `status`, `analyze`, `clean`, `purge` and `uninstall` open an interactive view. When the output is piped, or with `--plain` or `--json`, they print once and exit.
-
-## Freeing space
+**macOS and Linux**
 
 ```sh
-dkit clean --dry-run          # what could be removed; changes nothing
-dkit clean                    # review the list, untick what should stay, confirm
-dkit purge ~/code --dry-run   # build folders in old projects under ~/code
-dkit purge ~/code             # review and confirm
+curl -fsSL https://raw.githubusercontent.com/deskitdev/deskit/main/install.sh | sh
 ```
+
+It puts one file, `dkit`, in `~/.local/bin`, after checking the download against its published checksum. No administrator rights. To remove Deskit, delete that file.
+
+**Windows**: download `dkit-x86_64-pc-windows-msvc.zip` from [Releases](https://github.com/deskitdev/deskit/releases/latest), unzip it, and put `dkit.exe` on your `PATH`.
+
+**With an AI agent**: tell it
+
+> Install Deskit for me by reading https://raw.githubusercontent.com/deskitdev/deskit/main/llms.txt
+
+**From source**, with [Rust](https://rustup.rs) 1.95 or newer: `cargo install --git https://github.com/deskitdev/deskit deskit`
+
+Then:
+
+```sh
+dkit                           # a menu of everything below
+dkit clean --dry-run           # what a clean would remove; changes nothing
+dkit clean                     # review the list, untick what stays, confirm
+dkit purge ~/code --dry-run    # build folders in old projects under ~/code
+dkit uninstall                 # choose an app, see what goes with it (macOS)
+dkit analyze ~                 # explore what is using disk space
+dkit status                    # live system monitor
+dkit undo                      # put back what the last run is holding
+dkit history                   # past runs and what can still be undone
+dkit keep add ~/code/client    # never touch this folder
+dkit release                   # delete what is held now; ends undo
+```
+
+In a terminal these open an interactive view. Piped, or with `--plain` or `--json`, they print once and exit. Each command has its own page under [docs](docs/README.md).
+
+## Safety
 
 What happens to an item depends on what losing it costs you:
 
@@ -54,62 +81,41 @@ What happens to an item depends on what losing it costs you:
 | Rebuilds itself (app caches, logs) | Freed at once | No, and nothing is lost |
 | Has to be downloaded or rebuilt | Moved aside and held for 7 days, then freed | Yes |
 
-```sh
-dkit undo                          # put back everything the last run is holding
-dkit undo <run> ~/code/shop        # put back one project
-dkit history                       # past runs and what can still be undone
-dkit release                       # delete what is held now; ends undo
-dkit keep add ~/code/client-site   # never touch this folder
-```
-
 Rules that cost something to get back are off by default. `dkit clean --rules` and `dkit purge --kinds` list everything Deskit can remove and what each costs.
-
-## What it will not touch
 
 These limits are in the code and no rule can lift them:
 
-- **Clean** only reaches your home folder and your temp folder. Documents, Desktop, Downloads, Pictures, keys and credentials, app settings and app data are protected, along with any folder that contains them. See [`guard.rs`](crates/core/src/clean/guard.rs).
-- **Uninstall** only takes an app bundle from an applications folder, and entries in your Library whose name carries that app's identifier. It never asks for administrator rights. See [`uninstall/`](crates/core/src/uninstall).
+- **Clean** only reaches your home and temp folders. Documents, Desktop, Downloads, Pictures, keys and credentials, app settings and app data are protected, along with any folder that contains them. See [`guard.rs`](crates/core/src/clean/guard.rs).
 - **Purge** only takes a folder with a known name that still has proof a tool made it, such as `node_modules` next to a `package.json`. See [`purge/`](crates/core/src/purge).
-- Symbolic links are never followed or removed.
-- Every item is checked again at the moment it is moved, in case anything changed since the preview.
-- Nothing on your keep list is ever removed.
+- **Uninstall** only takes an app bundle from an applications folder, and Library entries whose name carries that app's identifier. It never asks for administrator rights. See [`uninstall/`](crates/core/src/uninstall).
+- Symbolic links are never followed or removed, every item is checked again at the moment it is moved, and nothing on your keep list is ever removed.
 
-## Scripts and AI assistants
+## AI assistants
+
+With `dkit` on your `PATH`, install the plugin for your assistant:
 
 ```sh
-dkit clean --dry-run --json   # the plan
-dkit clean --yes --json       # carry it out; without --yes nothing is removed outside a terminal
+claude plugin install deskit --marketplace deskitdev/deskit                       # Claude Code
+codex plugin marketplace add deskitdev/deskit && codex plugin add deskit@deskit   # Codex
 ```
 
-- [AI assistants (MCP)](docs/mcp.md): `claude mcp add deskit -- dkit mcp`. An assistant can look, preview, clean and undo. It can only remove what a preview showed, and it cannot release held items.
-- [Scripts and agents with a shell](docs/automation.md): JSON shapes, exit codes, and an [agent skill](skills/deskit/SKILL.md).
-- [`llms.txt`](llms.txt): a map of the docs for AI tools.
+Any other assistant that speaks MCP: add `dkit mcp` as a server. Then ask "what is filling my disk?" or "remove old build folders in ~/code".
 
-Errors go to stderr (as `{"error": "..."}` with `--json`) with exit code 1. Colour is off when piped; `NO_COLOR=1` and `FORCE_COLOR=1` override.
+An assistant can look, preview, clean and undo. It can only remove what a preview showed you, and it cannot end the 7-day hold: that takes `dkit release`, typed by you.
 
-## Documentation
-
-- [Commands](docs/README.md)
-- [Plan](docs/plan.md): what is done and what comes next
-- [AGENTS.md](AGENTS.md): how to work on the code, for contributors and AI agents
+- [AI assistants (MCP)](docs/mcp.md): setup for each assistant, the tools, the limits
+- [Scripts and agents with a shell](docs/automation.md): JSON shapes, exit codes, and an [agent skill](skills/deskit/SKILL.md)
+- [`llms.txt`](llms.txt): a map of the docs for AI tools
 
 ## Develop
 
 ```sh
-cargo test                   # unit tests and end-to-end tests against a throwaway home
+cargo test                   # unit tests, and end-to-end tests against a throwaway home
 cargo clippy --all-targets
 cargo fmt
 ```
 
-| Path | What |
-|---|---|
-| `crates/core` | The engine: all logic, no UI, no printing. Cleanup rules are in `crates/core/rules/`. |
-| `crates/cli` | The `dkit` binary: arguments, text and JSON output, interactive views, the MCP server. |
-| `docs/` | User documentation |
-| `skills/` | Instructions for AI agents that drive `dkit` from a shell |
-
-Read the safety rules in [AGENTS.md](AGENTS.md) before running anything that removes files: never test a real clean or purge against your own home folder.
+`crates/core` is the engine: all logic, no printing. `crates/cli` is the `dkit` binary: text, JSON, interactive views and the MCP server. Read the safety rules in [AGENTS.md](AGENTS.md) before running anything that removes files, and never test a real clean or purge against your own home folder. What is done and what comes next is in the [plan](docs/plan.md).
 
 ## Author
 
