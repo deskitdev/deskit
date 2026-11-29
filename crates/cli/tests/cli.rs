@@ -216,6 +216,51 @@ fn clean_can_hold_everything_and_undo_puts_it_back() {
     assert!(home.exists(&cache));
 }
 
+// These locations are the macOS ones; the other systems have no rule for
+// these folders yet.
+#[cfg(target_os = "macos")]
+#[test]
+fn clean_leaves_package_downloads_alone_until_asked_and_then_holds_them() {
+    let home = Home::new();
+    let cache = format!("{}/blob", app_cache());
+    home.file(&cache, 50_000);
+    let costly = [
+        "Library/Caches/Yarn/v6/npm-left-pad/index.js",
+        "Library/Caches/pnpm/dlx/abc/package.json",
+        "Library/Caches/Cypress/15.0.0/Cypress.app/binary",
+    ];
+    for path in costly {
+        home.file(path, 50_000);
+    }
+
+    let done = home.json(&["clean", "--yes", "--json"]);
+    assert_eq!(done["moved_count"], 1, "{done:#}");
+    assert!(!home.exists(&cache));
+    assert!(costly.iter().all(|path| home.exists(path)));
+
+    let done = home.json(&[
+        "clean",
+        "--yes",
+        "--json",
+        "--include",
+        "yarn-cache",
+        "--include",
+        "pnpm-cache",
+        "--include",
+        "cypress-binary",
+    ]);
+    assert_eq!(
+        (&done["freed_count"], &done["held_count"]),
+        (&0.into(), &3.into()),
+        "{done:#}"
+    );
+    assert!(costly.iter().all(|path| !home.exists(path)));
+
+    let undone = home.json(&["undo", "--json"]);
+    assert_eq!(undone["restored_count"], 3);
+    assert!(costly.iter().all(|path| home.exists(path)));
+}
+
 #[test]
 fn the_keep_list_protects_a_folder_from_clean_and_purge() {
     let home = Home::new();

@@ -12,6 +12,21 @@ exclude = [
     "{XDG_CACHE_HOME}/JetBrains",
     "{XDG_CACHE_HOME}/ms-playwright",
     "{XDG_CACHE_HOME}/huggingface",
+    # Package downloads, browser builds and models that tools fetch once and
+    # do not rebuild unnoticed. These locations are from each tool's
+    # documentation, not from a Linux machine we looked at, so they are only
+    # left alone here and have no rule of their own yet.
+    "{XDG_CACHE_HOME}/yarn",
+    "{XDG_CACHE_HOME}/pnpm",
+    "{XDG_CACHE_HOME}/Cypress",
+    "{XDG_CACHE_HOME}/uv",
+    "{XDG_CACHE_HOME}/pip",
+    "{XDG_CACHE_HOME}/pypoetry",
+    "{XDG_CACHE_HOME}/electron",
+    "{XDG_CACHE_HOME}/puppeteer",
+    "{XDG_CACHE_HOME}/selenium",
+    "{XDG_CACHE_HOME}/torch",
+    "{XDG_CACHE_HOME}/pre-commit",
 ]
 
 [[rule]]

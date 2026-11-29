@@ -34,6 +34,14 @@ exclude = [
     # Covered by their own rules below because they are costly to rebuild.
     "~/Library/Caches/JetBrains",
     "~/Library/Caches/ms-playwright",
+    "~/Library/Caches/Yarn",
+    "~/Library/Caches/pnpm",
+    "~/Library/Caches/Cypress",
+    # Browser profiles that tools keep here despite the folder's name. A
+    # profile can hold signed-in sessions, which nothing rebuilds. Seen on
+    # macOS 26: the Playwright MCP server's browser and the Codex app's.
+    "~/Library/Caches/ms-playwright-mcp",
+    "~/Library/Caches/Codex",
 ]
 
 [[rule]]
@@ -122,12 +130,42 @@ paths = ["~/Library/Caches/ms-playwright/*"]
 default = false
 
 [[rule]]
+id = "cypress-binary"
+name = "Cypress app downloads"
+description = "Versions of the Cypress app downloaded for tests. `cypress install` fetches the one a project needs."
+category = "developer"
+recovery = "download"
+paths = ["~/Library/Caches/Cypress/*"]
+default = false
+
+[[rule]]
 id = "npm-cache"
 name = "npm download cache"
 description = "Packages npm has downloaded. They are fetched again when needed."
 category = "developer"
 recovery = "download"
 paths = ["~/.npm/_cacache"]
+default = false
+
+# The age is counted from when npx installed or updated a package, since
+# running one changes none of its files.
+[[rule]]
+id = "npx-cache"
+name = "npx package cache"
+description = "Packages npx downloaded to run a command, unchanged for 30 days. npx downloads a package again the next time it is run."
+category = "developer"
+recovery = "download"
+paths = ["~/.npm/_npx/*"]
+min_age_days = 30
+default = false
+
+[[rule]]
+id = "yarn-cache"
+name = "Yarn package cache"
+description = "Packages Yarn has downloaded. They are fetched again when needed."
+category = "developer"
+recovery = "download"
+paths = ["~/Library/Caches/Yarn/*"]
 default = false
 
 [[rule]]
@@ -167,6 +205,15 @@ paths = ["~/Library/pnpm/store"]
 default = false
 
 [[rule]]
+id = "pnpm-cache"
+name = "pnpm metadata cache"
+description = "Package listings pnpm has fetched and packages run with `pnpm dlx`. They are fetched again when needed. Installed packages are in the pnpm package store."
+category = "developer"
+recovery = "download"
+paths = ["~/Library/Caches/pnpm/*"]
+default = false
+
+[[rule]]
 id = "xcode-device-support"
 name = "Xcode device support files"
 description = "Debug symbols copied from each iPhone or iPad you connected. Copied again on next connect."
@@ -203,6 +250,17 @@ description = "Compressed crate downloads. Cargo fetches them again when needed.
 category = "developer"
 recovery = "download"
 paths = ["~/.cargo/registry/cache/*"]
+default = false
+
+# Separate from the downloads above so the larger unpacked copies can go
+# while the downloads stay, which keeps the next build offline.
+[[rule]]
+id = "cargo-sources"
+name = "Cargo crate sources"
+description = "Unpacked source of the crates your projects use. Cargo unpacks them again from its download cache, or downloads them if that was cleaned too."
+category = "developer"
+recovery = "download"
+paths = ["~/.cargo/registry/src/*"]
 default = false
 
 [[rule]]

@@ -83,6 +83,18 @@ paths = [
     "{LOCALAPPDATA}/*/component_crx_cache",
     "{LOCALAPPDATA}/*/extensions_crx_cache",
 ]
+# Folders named `Cache` that hold package downloads and app builds rather
+# than web caches, so they do not rebuild unnoticed. The first two have rules
+# below. All of these locations are from each tool's documentation, not from
+# a Windows machine we looked at.
+exclude = [
+    "{LOCALAPPDATA}/pip/Cache",
+    "{LOCALAPPDATA}/uv/cache",
+    "{LOCALAPPDATA}/Yarn/Cache",
+    "{LOCALAPPDATA}/Cypress/Cache",
+    "{LOCALAPPDATA}/electron/Cache",
+    "{LOCALAPPDATA}/pypoetry/Cache",
+]
 idle_minutes = 15
 
 [[rule]]

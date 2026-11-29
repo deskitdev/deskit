@@ -724,6 +724,196 @@ mod tests {
         assert_eq!(seen, ["caches", "trash"]);
     }
 
+    fn group<'a>(plan: &'a Plan, id: &str) -> &'a Group {
+        plan.groups
+            .iter()
+            .find(|g| g.rule_id == id)
+            .unwrap_or_else(|| panic!("no rule `{id}`"))
+    }
+
+    fn including(ids: &[&str]) -> Options {
+        Options {
+            include: ids.iter().map(|id| id.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    // The rule files are plain text, so the macOS one can be checked on any
+    // system against a home folder laid out the way macOS does it.
+    #[test]
+    fn macos_default_clean_leaves_package_and_app_downloads_alone() {
+        let home = Home::new();
+        home.file("Library/Caches/com.example.app/blob", 10_000);
+        home.file("Library/Caches/Yarn/v6/npm-left-pad/index.js", 20_000);
+        home.file("Library/Caches/pnpm/dlx/abc/package.json", 30_000);
+        home.file("Library/Caches/pnpm/metadata-v1.3/left-pad.json", 30_000);
+        home.file("Library/Caches/Cypress/15.0.0/Cypress.app/binary", 40_000);
+        // Browser profiles kept under Caches: no rule takes them at all.
+        home.file(
+            "Library/Caches/ms-playwright-mcp/mcp-chrome-1/Cookies",
+            5_000,
+        );
+        home.file("Library/Caches/Codex/Default/Cookies", 5_000);
+        let macos = rules(rules::MACOS);
+        let costly = ["yarn-cache", "pnpm-cache", "cypress-binary"];
+        let now = SystemTime::now();
+
+        let default = plan(&macos, &home.env(), &Options::default(), now).unwrap();
+        let caches = group(&default, "app-caches");
+        assert_eq!(names(caches), ["com.example.app"]);
+        assert_eq!(default.total_bytes, caches.bytes);
+        assert_eq!(default.item_count, 1);
+        for id in costly {
+            let group = group(&default, id);
+            assert!(!group.selected && !group.items.is_empty(), "{id}");
+            // Not automatic, so a clean holds these for undo.
+            assert_eq!(group.recovery, Recovery::Download, "{id}");
+        }
+
+        let included = plan(&macos, &home.env(), &including(&costly), now).unwrap();
+        assert_eq!(names(group(&included, "app-caches")), ["com.example.app"]);
+        assert_eq!(names(group(&included, "yarn-cache")), ["v6"]);
+        assert_eq!(
+            names(group(&included, "pnpm-cache")),
+            ["dlx", "metadata-v1.3"]
+        );
+        assert_eq!(names(group(&included, "cypress-binary")), ["15.0.0"]);
+        assert!(costly.iter().all(|id| group(&included, id).selected));
+        assert_eq!(included.item_count, 5);
+    }
+
+    #[test]
+    fn macos_npx_packages_are_taken_only_after_a_month() {
+        let home = Home::new();
+        home.file(".npm/_npx/fresh/node_modules/a/index.js", 1_000);
+        let old = home.file(".npm/_npx/old/node_modules/b/index.js", 1_000);
+        home.file(".npm/_cacache/index-v5/x", 1_000);
+        let now = SystemTime::now();
+        crate::env::set_modified(&old, now - Duration::from_secs(31 * 86_400));
+
+        let plan = plan(
+            &rules(rules::MACOS),
+            &home.env(),
+            &including(&["npx-cache", "npm-cache"]),
+            now,
+        )
+        .unwrap();
+
+        assert_eq!(names(group(&plan, "npx-cache")), ["old"]);
+        assert_eq!(names(group(&plan, "npm-cache")), ["_cacache"]);
+        assert_eq!(plan.item_count, 2);
+    }
+
+    #[test]
+    fn macos_cargo_sources_and_downloads_are_separate_items() {
+        let home = Home::new();
+        home.file(".cargo/registry/cache/index.crates.io-1/serde.crate", 1_000);
+        home.file(".cargo/registry/src/index.crates.io-1/serde/lib.rs", 5_000);
+        home.file(".cargo/registry/index/index.crates.io-1/.cache/se", 100);
+        let before = home.listing().len();
+        let macos = rules(rules::MACOS);
+        let now = SystemTime::now();
+        let with = |ids: &[&str]| plan(&macos, &home.env(), &including(ids), now).unwrap();
+        let paths = |plan: &Plan, id: &str| -> Vec<PathBuf> {
+            group(plan, id)
+                .items
+                .iter()
+                .map(|i| i.path.clone())
+                .collect()
+        };
+
+        let both = with(&["cargo-cache", "cargo-sources"]);
+        let downloads = home.path.join(".cargo/registry/cache/index.crates.io-1");
+        let sources = home.path.join(".cargo/registry/src/index.crates.io-1");
+        assert_eq!(paths(&both, "cargo-cache"), [downloads]);
+        assert_eq!(
+            paths(&both, "cargo-sources"),
+            std::slice::from_ref(&sources)
+        );
+        assert_eq!(both.item_count, 2);
+
+        // Asking for the sources alone leaves the downloads they are
+        // unpacked from out of the plan.
+        let only = with(&["cargo-sources"]);
+        assert_eq!(only.item_count, 1);
+        assert_eq!(only.total_bytes, group(&only, "cargo-sources").bytes);
+        assert_eq!(paths(&only, "cargo-sources"), [sources]);
+        assert_eq!(home.listing().len(), before);
+    }
+
+    /// One path a pattern would match, with each wildcard filled in.
+    fn sample(pattern: &str, env: &Env) -> Option<PathBuf> {
+        let (root, rest) = pattern.split_once('/').unwrap();
+        let mut path = match root {
+            "~" => env.home.clone(),
+            name => env.vars.get(name.trim_matches(['{', '}']))?.clone(),
+        };
+        for segment in rest.split('/') {
+            path.push(segment.replace(['*', '?'], "x"));
+        }
+        Some(path)
+    }
+
+    // The check that only automatic rules are on by default looks at one rule
+    // at a time, so it cannot see a broad default pattern such as a whole
+    // caches folder taking in a folder that another rule calls costly. This
+    // one builds every costly rule's location and runs a default clean.
+    #[test]
+    fn no_default_rule_takes_what_another_rule_calls_costly() {
+        // Letter case is ignored, as macOS and Windows filesystems do.
+        let folded = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+        for (os, text) in [
+            ("macos", rules::MACOS),
+            ("linux", rules::LINUX),
+            ("windows", rules::WINDOWS),
+        ] {
+            let home = Home::new();
+            let env = home
+                .env()
+                .with_var("TMPDIR", home.path.join("tmp"))
+                .with_var("XDG_CACHE_HOME", home.path.join(".cache"))
+                .with_var("LOCALAPPDATA", home.path.join("AppData/Local"))
+                .with_var("APPDATA", home.path.join("AppData/Roaming"));
+            let rules = rules(text);
+            let mut costly = Vec::new();
+            for rule in rules.iter().filter(|r| r.recovery != Recovery::Automatic) {
+                for pattern in &rule.paths {
+                    let path = sample(pattern, &env).expect("every location is set");
+                    fs::create_dir_all(&path).unwrap();
+                    fs::write(path.join("data"), [1u8; 100]).unwrap();
+                    costly.push((rule.id.as_str(), folded(&path)));
+                }
+            }
+            assert!(!costly.is_empty(), "{os}");
+
+            // Only default rules are looked at, so a costly rule earlier in
+            // the file cannot hide the overlap by claiming the folder first.
+            // The date is far ahead so no age or idle limit holds a rule back.
+            let options = Options {
+                selected_only: true,
+                ..Default::default()
+            };
+            let later = SystemTime::now() + Duration::from_secs(400 * 86_400);
+            let plan = plan(&rules, &env, &options, later).unwrap();
+
+            for group in plan.groups.iter().filter(|g| g.selected) {
+                for item in &group.items {
+                    let item = folded(&item.path);
+                    for (id, path) in &costly {
+                        assert!(
+                            !item.starts_with(path) && !path.starts_with(&item),
+                            "{os}: default rule `{}` would remove {}, which rule `{id}` \
+                             covers as costly. Add it to the `exclude` of `{}`.",
+                            group.rule_id,
+                            item.display(),
+                            group.rule_id,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn builtin_rules_run_against_an_empty_home() {
         let home = Home::new();
