@@ -4,7 +4,7 @@ Clean, analyze and monitor your computer from the terminal. Works on macOS, Wind
 
 - **See before you remove.** Every cleanup has a preview and a list you can untick.
 - **Undo.** Anything that costs time or bandwidth to get back is held for 7 days, not deleted.
-- **Made for people and for AI assistants.** Every command has JSON output, and `dkit mcp` lets an assistant clean for you without being able to make a removal final.
+- **Made for people and for AI assistants.** Every command has JSON output, and `dkit mcp` lets an assistant clean for you, while anything you could miss stays held for 7 days.
 - **Private.** No account, no telemetry. Everything runs on your machine.
 
 A desktop app built on the same engine is coming soon. Until then, Deskit is the `dkit` command and its server for AI assistants.
@@ -34,7 +34,7 @@ The examples below assume `dkit` is on your `PATH`.
 | [`dkit uninstall`](docs/commands/uninstall.md) | Removes an app together with what it left behind (macOS) |
 | [`dkit undo`, `history`, `release`](docs/commands/undo.md) | Puts removed items back, lists past runs, frees held space |
 | [`dkit keep`](docs/commands/keep.md) | Your own list of what must never be removed |
-| [`dkit mcp`](docs/mcp.md) | Runs as a server for AI assistants |
+| [`dkit mcp`](docs/mcp.md) | The server an AI assistant starts to use Deskit. Not typed by hand |
 
 In a terminal, `status`, `analyze`, `clean`, `purge` and `uninstall` open an interactive view. When the output is piped, or with `--plain` or `--json`, they print once and exit.
 
@@ -110,6 +110,10 @@ cargo fmt
 | `skills/` | Instructions for AI agents that drive `dkit` from a shell |
 
 Read the safety rules in [AGENTS.md](AGENTS.md) before running anything that removes files: never test a real clean or purge against your own home folder.
+
+## Author
+
+Made by [Md Obydullah](https://github.com/mdobydullah).
 
 ## License
 
