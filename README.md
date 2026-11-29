@@ -1,6 +1,7 @@
 <div align="center">
-  <h1>Deskit</h1>
+  <h1><img src="assets/logo.svg" width="96" height="96" alt="Deskit logo"><br>Deskit</h1>
   <p>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI, with a desktop app on the way.</p>
+  <p><a href="https://deskit.dev">Website</a> · <a href="https://deskit.dev/docs">Docs</a></p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
     <img src="https://img.shields.io/badge/built%20with-Rust-orange?style=flat-square" alt="Built with Rust">
@@ -78,7 +79,7 @@ dkit keep add ~/code/client    # never touch this folder
 dkit release                   # delete what is held now; ends undo
 ```
 
-In a terminal these open an interactive view. Piped, or with `--plain` or `--json`, they print once and exit. Each command has its own page under [docs](docs/README.md).
+In a terminal these open an interactive view. Piped, or with `--plain` or `--json`, they print once and exit. Each command has its own page in the [docs](https://deskit.dev/docs), also kept in this repository under [`docs/`](docs/README.md).
 
 ## Safety
 

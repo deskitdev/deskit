@@ -86,6 +86,7 @@ skills/deskit        SKILL.md: instructions for agents driving dkit from a shell
 .claude-plugin       Claude Code plugin and its listing: registers `dkit mcp`, ships the skill above
 .codex-plugin        the same for Codex, listed in .agents/plugins/marketplace.json
 gemini-extension.json  the same for Gemini CLI
+assets               logo.svg, shown in the README
 llms.txt             map of the docs for AI tools, and how an agent installs Deskit
 install.sh           installs the latest release for one user (macOS, Linux)
 CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pull request needs
