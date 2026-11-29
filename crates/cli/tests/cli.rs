@@ -520,10 +520,12 @@ fn the_agent_skill_and_llms_txt_only_name_things_that_exist() {
         "clean",
         "purge",
         "uninstall",
+        "installers",
         "undo",
         "history",
         "keep",
         "release",
+        "completion",
         "mcp",
     ];
     let mut help = top.clone();
@@ -746,6 +748,7 @@ fn help_leads_with_the_name_and_ends_with_examples_that_are_real() {
     for (command, option) in [
         ("clean", "--dry-run"),
         ("purge", "--dry-run"),
+        ("installers", "--dry-run"),
         ("uninstall", "--dry-run"),
     ] {
         assert!(help.contains(&format!("dkit {command}")), "{command}");
@@ -768,6 +771,246 @@ fn help_leads_with_the_name_and_ends_with_examples_that_are_real() {
     );
     // The banner belongs to the top level only.
     assert!(!home.ok(&["clean", "--help"]).contains("deskit.dev"));
+}
+
+/// A file that passes for a disk image: it ends with the 512-byte trailer
+/// every compressed image has.
+fn disk_image(home: &Home, relative: &str) -> PathBuf {
+    let mut content = vec![7u8; 30_000];
+    let mut trailer = [0u8; 512];
+    trailer[..12].copy_from_slice(b"koly\0\0\0\x04\0\0\x02\0");
+    content.extend(trailer);
+    let path = home.path.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, content).unwrap();
+    path
+}
+
+/// A file that passes for a macOS package: it starts with an archive header.
+fn package(home: &Home, relative: &str) -> PathBuf {
+    let mut content = b"xar!\0\x1c\0\x01".to_vec();
+    content.extend([0u8; 5_000]);
+    let path = home.path.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, content).unwrap();
+    path
+}
+
+#[test]
+fn installers_previews_holds_every_file_and_undo_returns_them() {
+    let home = Home::new();
+    disk_image(&home, "Downloads/Editor 2.1.dmg");
+    package(&home, "Desktop/tool.pkg");
+    home.file("Downloads/thesis.pdf", 100);
+
+    // Files that arrived just now are listed but not selected, so a plain
+    // run takes nothing.
+    let preview = home.json(&["installers", "--dry-run", "--json"]);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["min_age_days"], 7);
+    assert_eq!(preview["item_count"], 0, "{preview:#}");
+    assert_eq!(preview["found"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["found"][0]["selected"], false);
+    assert_eq!(preview["found"][0]["age_days"], 0);
+    let done = home.json(&["installers", "--yes", "--json"]);
+    assert_eq!(done["moved_count"], 0, "{done:#}");
+    assert!(home.exists("Downloads/Editor 2.1.dmg") && home.exists("Desktop/tool.pkg"));
+
+    let preview = home.json(&["installers", "--dry-run", "--min-age", "0", "--json"]);
+    assert_eq!(preview["item_count"], 2, "{preview:#}");
+    assert_eq!(preview["found"][0]["kind"], "disk-image");
+    assert_eq!(preview["found"][0]["recovery"], "download");
+    assert_eq!(preview["found"][1]["kind"], "mac-package");
+    assert!(
+        home.exists("Downloads/Editor 2.1.dmg"),
+        "a preview must change nothing"
+    );
+    let text = home.ok(&["installers", "--dry-run", "--min-age", "0"]);
+    assert!(text.contains("Installers preview"), "{text}");
+    assert!(text.contains("~/Downloads/Editor 2.1.dmg") && text.contains("held 7 days"));
+    assert!(!text.contains("thesis"));
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+    let text = home.ok(&["installers", "--dry-run"]);
+    assert!(text.contains("Arrived in the last 7 days"), "{text}");
+
+    // Not without a go-ahead, and never deleted outright.
+    let error = home.fails(&["installers", "--min-age", "0"]);
+    assert!(
+        error.contains("--yes") && error.contains("Nothing was changed"),
+        "{error}"
+    );
+    let error = home.fails(&["installers", "--json"]);
+    assert!(error.trim_start().starts_with("{\"error\""), "{error}");
+    for option in ["--release", "--hold"] {
+        let error = home.fails(&["installers", "--yes", "--min-age", "0", option]);
+        assert!(error.contains("unexpected argument"), "{error}");
+    }
+    assert!(home.exists("Downloads/Editor 2.1.dmg") && home.exists("Desktop/tool.pkg"));
+
+    let done = home.json(&["installers", "--yes", "--min-age", "0", "--json"]);
+    assert_eq!(done["moved_count"], 2, "{done:#}");
+    assert_eq!(
+        (&done["held_count"], &done["freed_count"]),
+        (&2.into(), &0.into())
+    );
+    assert_eq!(done["released"], false);
+    assert!(!home.exists("Downloads/Editor 2.1.dmg") && !home.exists("Desktop/tool.pkg"));
+    assert!(home.exists("Downloads/thesis.pdf"));
+
+    // The run reads like any other in the history, file by file.
+    let run = done["run_id"].as_str().unwrap();
+    assert_eq!(home.json(&["history", "--json"])[0]["state"], "held");
+    let listed = home.ok(&["history", run]);
+    assert!(
+        listed.contains("~/Downloads/Editor 2.1.dmg") && listed.contains("held"),
+        "{listed}"
+    );
+    assert!(!listed.contains("Editor 2.1.dmg/"), "a file, not a folder");
+    let items = &home.json(&["history", run, "--json"])["items"];
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert_eq!(items[0]["rule_id"], "disk-image");
+
+    // One file by its path, then the rest.
+    let undone = home.json(&["undo", run, "Desktop/tool.pkg", "--json"]);
+    assert_eq!(
+        (&undone["restored_count"], &undone["held_count"]),
+        (&1.into(), &1.into())
+    );
+    assert!(home.exists("Desktop/tool.pkg") && !home.exists("Downloads/Editor 2.1.dmg"));
+    assert_eq!(home.json(&["undo", "--json"])["restored_count"], 1);
+    let back = fs::read(home.path.join("Downloads/Editor 2.1.dmg")).unwrap();
+    assert_eq!(back.len(), 30_512);
+    assert_eq!(home.json(&["history", run, "--json"])["state"], "restored");
+}
+
+#[test]
+fn installers_leaves_alone_whatever_only_looks_like_one() {
+    let home = Home::new();
+    let real = disk_image(&home, "Downloads/real.dmg");
+    // The right name with the wrong content.
+    home.file("Downloads/renamed.dmg", 5_000);
+    home.file("Downloads/empty.pkg", 0);
+    home.file("Downloads/short.pkg", 4);
+    // The right content with the wrong name, or in the wrong place.
+    disk_image(&home, "Downloads/image.bin");
+    disk_image(&home, "Downloads/setup.exe");
+    disk_image(&home, "Downloads/older/deep.dmg");
+    disk_image(&home, "Documents/kept.dmg");
+    disk_image(&home, "elsewhere.dmg");
+    // A folder with an installer's name.
+    package(&home, "Downloads/bundle.mpkg/Contents/inner.pkg");
+    // On the keep list.
+    disk_image(&home, "Desktop/mine.dmg");
+    home.ok(&["keep", "add", "Desktop/mine.dmg"]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, home.path.join("Desktop/link.dmg")).unwrap();
+
+    let preview = home.json(&["installers", "--dry-run", "--min-age", "0", "--json"]);
+    assert_eq!(preview["item_count"], 1, "{preview:#}");
+    assert!(
+        preview["found"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("real.dmg")
+    );
+    let reasons: Vec<(String, &str)> = preview["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skipped| {
+            let path = Path::new(skipped["path"].as_str().unwrap());
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, skipped["reason"].as_str().unwrap())
+        })
+        .collect();
+    let wrong = "its content is not what its name says";
+    let mut expected = vec![
+        ("mine.dmg".to_string(), "on your keep list"),
+        ("bundle.mpkg".to_string(), "is a folder, not a file"),
+        ("empty.pkg".to_string(), wrong),
+        ("renamed.dmg".to_string(), wrong),
+        ("short.pkg".to_string(), wrong),
+    ];
+    if cfg!(unix) {
+        expected.insert(0, ("link.dmg".to_string(), "is a symbolic link"));
+    }
+    assert_eq!(reasons, expected);
+
+    let done = home.json(&["installers", "--yes", "--min-age", "0", "--json"]);
+    assert_eq!(done["moved_count"], 1, "{done:#}");
+    assert!(!real.exists());
+    for kept in [
+        "Downloads/renamed.dmg",
+        "Downloads/empty.pkg",
+        "Downloads/short.pkg",
+        "Downloads/image.bin",
+        "Downloads/setup.exe",
+        "Downloads/older/deep.dmg",
+        "Documents/kept.dmg",
+        "elsewhere.dmg",
+        "Downloads/bundle.mpkg/Contents/inner.pkg",
+        "Desktop/mine.dmg",
+    ] {
+        assert!(home.exists(kept), "{kept}");
+    }
+    #[cfg(unix)]
+    assert!(
+        home.path
+            .join("Desktop/link.dmg")
+            .symlink_metadata()
+            .is_ok()
+    );
+
+    let kinds = home.json(&["installers", "--kinds", "--json"]);
+    assert!(
+        kinds
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|kind| kind["id"] == "disk-image" && kind["extensions"][0] == "dmg")
+    );
+    assert!(
+        home.ok(&["installers", "--kinds"])
+            .contains(".dmg that ends with a disk image trailer")
+    );
+}
+
+#[test]
+fn completion_prints_a_script_for_each_shell_and_writes_nothing() {
+    let home = Home::new();
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        let script = home.ok(&["completion", shell]);
+        assert!(script.len() > 1_000, "{shell}: {script}");
+        for expected in ["dkit", "installers", "purge", "dry-run", "completion"] {
+            assert!(script.contains(expected), "{shell} lacks {expected}");
+        }
+        // What the help text hides is not offered either.
+        assert!(!script.contains("mcp"), "{shell}");
+        assert!(!script.contains('\x1b'), "{shell}");
+    }
+
+    let unknown = home.dkit(&["completion", "tcsh"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(unknown.stdout.is_empty());
+    let error = String::from_utf8(unknown.stderr).unwrap();
+    assert!(
+        error.contains("tcsh") && error.contains("possible values") && error.contains("zsh"),
+        "{error}"
+    );
+    assert!(home.fails(&["completion"]).contains("<SHELL>"));
+    let help = home.ok(&["completion", "--help"]);
+    assert!(help.contains("no file is written"), "{help}");
+
+    // It only printed: the home folder holds what the test put there.
+    let left: Vec<_> = fs::read_dir(&home.path)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(left, ["tmp"]);
+    assert_eq!(fs::read_dir(home.path.join("tmp")).unwrap().count(), 0);
 }
 
 /// The files that let an assistant install Deskit are read by nothing else

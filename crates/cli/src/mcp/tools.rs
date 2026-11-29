@@ -2,9 +2,10 @@
 //!
 //! Three rules shape this file:
 //!
-//! 1. **Nothing is removed that was not previewed.** `clean` and `purge`
-//!    take no description of what to remove. They take a token that a preview
-//!    issued, and remove exactly what that preview listed.
+//! 1. **Nothing is removed that was not previewed.** `clean`, `purge`,
+//!    `installers` and `uninstall` take no description of what to remove.
+//!    They take a token that a preview issued, and remove exactly what that
+//!    preview listed.
 //! 2. **Nothing an assistant removes is final by its choice.** There is no
 //!    release tool, no way to free held items, and no way to skip holding.
 //!    Only what rebuilds itself is freed at once, as in a default clean.
@@ -21,7 +22,7 @@ use anyhow::{Result, anyhow, bail};
 use deskit_core::held::{
     self, HOLD_PERIOD, Hold, ItemStatus, KeepList, Outcome, Recovery, Store, Target,
 };
-use deskit_core::{Env, analyze, clean, doctor, format, purge, status, uninstall};
+use deskit_core::{Env, analyze, clean, doctor, format, installers, purge, status, uninstall};
 use serde_json::{Value, json};
 
 /// How long a preview stays good. Files change, so a plan is not kept long.
@@ -30,6 +31,7 @@ const PLAN_LIFETIME: Duration = Duration::from_secs(600);
 const LARGEST_SHOWN: usize = 5;
 const FOLDERS_SHOWN: usize = 50;
 const ACTIVE_SHOWN: usize = 20;
+const FILES_SHOWN: usize = 50;
 const FAILURES_SHOWN: usize = 20;
 const RUN_ITEMS_SHOWN: usize = 200;
 
@@ -222,6 +224,34 @@ const TOOLS: &[Tool] = &[
         changes_files: true,
     },
     Tool {
+        name: "installers_preview",
+        title: "Preview removing finished installers",
+        description: "Finds installer files (.dmg, .pkg, .deb, .rpm, .msi) at the top of the \
+                      person's Downloads and Desktop folders, checking each file's content as \
+                      well as its name. Changes nothing. Only files that arrived at least \
+                      min_age_days ago are selected; the rest are listed as recent. Returns a \
+                      plan_token for `installers`. Show the person the files: each would have \
+                      to be downloaded again.",
+        properties: r#"{"min_age_days":{"type":"integer","minimum":0,
+            "description":"Only select installers that arrived at least this long ago. Default 7. 0 selects everything found."},
+            "exclude":{"type":"array","items":{"type":"string"},
+            "description":"Files to leave out of the plan: full paths, or starting with ~/."}}"#,
+        required: &[],
+        changes_files: false,
+    },
+    Tool {
+        name: "installers",
+        title: "Remove the installers that were previewed",
+        description: "Moves aside exactly the installer files an installers_preview selected. \
+                      Call it only after the person has seen that preview and agreed. The \
+                      files are held for 7 days and `undo` puts them back; their space is free \
+                      after that.",
+        properties: r#"{"plan_token":{"type":"string",
+            "description":"The plan_token from the installers_preview the person agreed to."}}"#,
+        required: &["plan_token"],
+        changes_files: true,
+    },
+    Tool {
         name: "apps",
         title: "Installed apps",
         description: "The apps installed on this Mac, and for each whether Deskit can remove \
@@ -258,7 +288,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "undo",
         title: "Put held items back",
-        description: "Puts back what a clean or purge is holding, where it was. Without \
+        description: "Puts back what an earlier run is holding, where it was. Without \
                       arguments: everything from the latest run. With paths: only those items, \
                       or the items inside those folders. Items that were deleted cannot come \
                       back.",
@@ -271,7 +301,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "history",
-        title: "Past cleans and purges",
+        title: "Past runs",
         description: "Past runs, newest first, with how much each still holds. With run_id: \
                       every item of that run and what became of it. Read-only. Use it to answer \
                       whether Deskit removed a file.",
@@ -304,9 +334,9 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "rules",
         title: "What Deskit can remove",
-        description: "Every cleanup rule and purge kind: what it covers, what removing it \
-                      costs, and whether it is on by default. Read-only. Use it to explain a \
-                      preview or to choose rules for `include` and `skip`.",
+        description: "Every cleanup rule, purge kind and installer kind: what it covers, what \
+                      removing it costs, and whether it is on by default. Read-only. Use it to \
+                      explain a preview or to choose rules for `include` and `skip`.",
         properties: "{}",
         required: &[],
         changes_files: false,
@@ -337,7 +367,7 @@ pub fn definitions() -> Vec<Value> {
                 "annotations": {
                     "readOnlyHint": !tool.changes_files,
                     // Removing is the only thing here that loses anything.
-                    "destructiveHint": matches!(tool.name, "clean" | "purge" | "uninstall"),
+                    "destructiveHint": matches!(tool.name, "clean" | "purge" | "uninstall" | "installers"),
                     "openWorldHint": false,
                 },
             })
@@ -375,6 +405,15 @@ pub fn call(
         "purge" => {
             let targets = plans.redeem(args.text("plan_token")?, "purge")?;
             removed(&targets, &env()?, purge::execute)
+        }
+        "installers_preview" => installers_preview(&args, &env()?, plans),
+        "installers" => {
+            let targets = plans.redeem(args.text("plan_token")?, "installers")?;
+            // Installers are always held; the policy `removed` passes is not
+            // theirs to follow.
+            removed(&targets, &env()?, |targets, env, store, _, now| {
+                installers::execute(targets, env, store, now)
+            })
         }
         "apps" => apps(&env()?),
         "uninstall_preview" => uninstall_preview(&args, &env()?, plans),
@@ -689,6 +728,81 @@ fn purge_preview(
     }))
 }
 
+fn installers_preview(args: &Args, env: &Env, plans: &mut Plans) -> Result<Value> {
+    let exclude = args.paths("exclude", env)?;
+    let options = installers::Options {
+        min_age_days: match args.number("min_age_days")? {
+            Some(days) => u32::try_from(days).unwrap_or(u32::MAX),
+            None => installers::Options::default().min_age_days,
+        },
+    };
+    let plan = installers::plan(env, &options, SystemTime::now());
+
+    let describe = |found: &installers::Found| {
+        json!({
+            "path": found.path,
+            "kind": found.kind,
+            "name": found.name,
+            "cost": cost(found.recovery),
+            "bytes": found.bytes,
+            "size": format::bytes(found.bytes),
+            "age_days": found.age_days,
+        })
+    };
+    let left_out =
+        |found: &installers::Found| exclude.iter().any(|path| found.path.starts_with(path));
+    let selected: Vec<&installers::Found> = plan
+        .found
+        .iter()
+        .filter(|found| found.selected && !left_out(found))
+        .collect();
+    let excluded: Vec<&installers::Found> = plan
+        .found
+        .iter()
+        .filter(|found| found.selected && left_out(found))
+        .collect();
+    let recent: Vec<&installers::Found> =
+        plan.found.iter().filter(|found| !found.selected).collect();
+    let bytes = |list: &[&installers::Found]| list.iter().map(|found| found.bytes).sum::<u64>();
+    let total = bytes(&selected);
+    let listed = |list: &[&installers::Found], shown: usize| {
+        let rest = &list[list.len().min(shown)..];
+        json!({
+            "count": list.len(),
+            "size": format::bytes(bytes(list)),
+            "files": list.iter().take(shown).map(|found| describe(found)).collect::<Vec<_>>(),
+            "not_listed": { "count": rest.len(), "size": format::bytes(bytes(rest)) },
+        })
+    };
+
+    let targets: Vec<Target> = selected.iter().map(|found| found.target()).collect();
+    let token = (!targets.is_empty()).then(|| plans.issue("installers", targets));
+    Ok(json!({
+        "plan_token": token,
+        "plan_expires_in_seconds": plans.lifetime.as_secs(),
+        "folders": plan.folders,
+        "min_age_days": plan.min_age_days,
+        "total_bytes": total,
+        "total": format::bytes(total),
+        // An installer has to be downloaded again, so none is freed at once.
+        "freed_at_once": format::bytes(0),
+        "held_for_undo": format::bytes(total),
+        "hold_days": hold_days(),
+        "selected": listed(&selected, FILES_SHOWN),
+        "excluded": listed(&excluded, FILES_SHOWN),
+        "recent_not_selected": listed(&recent, ACTIVE_SHOWN),
+        "left_alone": plan.skipped,
+        "unreadable": plan.unreadable,
+        "next": if token.is_some() {
+            "Show the person the files. If they agree, call `installers` with plan_token. Held \
+             files keep using disk space until the hold ends or the person runs `dkit release`."
+        } else {
+            "Nothing is selected. Installers that arrived recently are under \
+             recent_not_selected; a lower min_age_days would select them."
+        },
+    }))
+}
+
 type Execute = fn(&[Target], &Env, &Store, Hold, SystemTime) -> deskit_core::Result<Outcome>;
 
 /// Carries out a redeemed plan. The hold policy is not the assistant's to
@@ -916,7 +1030,20 @@ fn rules() -> Value {
             })
         })
         .collect();
-    json!({ "clean_rules": clean, "purge_kinds": kinds })
+    let installer_kinds: Vec<Value> = installers::KINDS
+        .iter()
+        .map(|kind| {
+            json!({
+                "kind": kind.id,
+                "file_endings": kind.extensions,
+                "name": kind.name,
+                "description": kind.description,
+                "cost": cost(kind.recovery),
+                "content_must_show": kind.proof,
+            })
+        })
+        .collect();
+    json!({ "clean_rules": clean, "purge_kinds": kinds, "installer_kinds": installer_kinds })
 }
 
 #[cfg(test)]
@@ -1028,7 +1155,7 @@ mod tests {
             .filter(|tool| tool["annotations"]["destructiveHint"] == true)
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(removing, ["clean", "purge", "uninstall"]);
+        assert_eq!(removing, ["clean", "purge", "installers", "uninstall"]);
         assert!(!exists("release") && !exists("keep_remove"));
     }
 
@@ -1211,6 +1338,125 @@ mod tests {
         assert_eq!(preview["selected"]["count"], 0);
         assert_eq!(preview["active_not_selected"]["count"], 1);
         assert_eq!(preview["active_not_selected"]["folders"][0]["idle_days"], 0);
+    }
+
+    /// The smallest file that passes for a disk image: it ends with the
+    /// 512-byte trailer every compressed image has.
+    fn disk_image(home: &Home, relative: &str) -> PathBuf {
+        let path = home.file(relative, 2_000);
+        let mut content = fs::read(&path).unwrap();
+        let mut trailer = [0u8; 512];
+        trailer[..12].copy_from_slice(b"koly\0\0\0\x04\0\0\x02\0");
+        content.extend(trailer);
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn installers_are_held_by_a_previewed_token_and_undo_returns_them() {
+        let home = Home::new();
+        let editor = disk_image(&home, "Downloads/Editor.dmg");
+        let browser = disk_image(&home, "Downloads/Browser.dmg");
+        let player = disk_image(&home, "Desktop/Player.dmg");
+        // The right name is not enough, and neither is the right content.
+        let renamed = home.file("Downloads/renamed.dmg", 3_000);
+        let unnamed = disk_image(&home, "Downloads/image.bin");
+        let elsewhere = disk_image(&home, "Documents/kept.dmg");
+        let deep = disk_image(&home, "Downloads/old/deep.dmg");
+        let thesis = home.file("Downloads/thesis.pdf", 100);
+        let mut server = home.server();
+
+        // Files that arrived just now are listed, not selected.
+        let preview = tool(&mut server, "installers_preview", json!({})).unwrap();
+        assert!(preview["plan_token"].is_null(), "{preview:#}");
+        assert_eq!(preview["min_age_days"], 7);
+        assert_eq!(preview["selected"]["count"], 0);
+        assert_eq!(preview["recent_not_selected"]["count"], 3);
+        assert_eq!(preview["recent_not_selected"]["files"][0]["age_days"], 0);
+
+        let preview = tool(
+            &mut server,
+            "installers_preview",
+            json!({ "min_age_days": 0, "exclude": ["~/Desktop/Player.dmg"] }),
+        )
+        .unwrap();
+        assert_eq!(preview["selected"]["count"], 2, "{preview:#}");
+        assert_eq!(preview["excluded"]["count"], 1);
+        assert_eq!(preview["selected"]["files"][0]["kind"], "disk-image");
+        assert_eq!(
+            preview["selected"]["files"][0]["cost"],
+            "re-downloads when needed"
+        );
+        assert_eq!(preview["held_for_undo"], preview["total"]);
+        assert_eq!(preview["left_alone"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            preview["left_alone"][0]["reason"],
+            "its content is not what its name says"
+        );
+        assert!(editor.exists(), "a preview must change nothing");
+        let token = preview["plan_token"].as_str().unwrap();
+
+        // The token is for this tool only, and there is no way to ask for
+        // the files to be deleted outright.
+        let wrong = tool(&mut server, "purge", json!({ "plan_token": token })).unwrap_err();
+        assert!(wrong.contains("only works with installers"), "{wrong}");
+        let sneaky = json!({ "plan_token": token, "release": true });
+        assert!(
+            tool(&mut server, "installers", sneaky)
+                .unwrap_err()
+                .contains("no argument `release`")
+        );
+        assert!(
+            tool(&mut server, "installers", json!({}))
+                .unwrap_err()
+                .contains("plan_token")
+        );
+        assert!(editor.exists() && browser.exists());
+
+        let done = tool(&mut server, "installers", json!({ "plan_token": token })).unwrap();
+        assert_eq!(
+            (&done["removed_count"], &done["held_count"]),
+            (&json!(2), &json!(2)),
+            "{done:#}"
+        );
+        assert_eq!(done["freed_now_bytes"], 0);
+        assert!(!editor.exists() && !browser.exists());
+        for kept in [&player, &renamed, &unnamed, &elsewhere, &deep, &thesis] {
+            assert!(kept.exists(), "{}", kept.display());
+        }
+        let again = tool(&mut server, "installers", json!({ "plan_token": token })).unwrap_err();
+        assert!(again.contains("not known"), "{again}");
+
+        let run = done["run_id"].as_str().unwrap();
+        let detail = tool(&mut server, "history", json!({ "run_id": run })).unwrap();
+        assert_eq!(detail["items"].as_array().unwrap().len(), 2);
+        assert_eq!(detail["items"][0]["status"], "held");
+
+        let undone = tool(
+            &mut server,
+            "undo",
+            json!({ "run_id": run, "paths": [editor] }),
+        )
+        .unwrap();
+        assert_eq!(
+            (&undone["put_back_count"], &undone["still_held_count"]),
+            (&json!(1), &json!(1))
+        );
+        assert!(editor.exists() && !browser.exists());
+        assert_eq!(
+            tool(&mut server, "undo", json!({})).unwrap()["put_back_count"],
+            1
+        );
+        assert!(browser.exists());
+
+        let rules = tool(&mut server, "rules", json!({})).unwrap();
+        assert!(
+            rules["installer_kinds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kind| kind["kind"] == "disk-image")
+        );
     }
 
     #[test]

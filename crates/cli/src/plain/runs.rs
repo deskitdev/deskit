@@ -36,6 +36,12 @@ pub const PURGE: Wording = Wording {
     nothing_moved: "Nothing was purged",
 };
 
+pub const INSTALLERS: Wording = Wording {
+    done: "Installers removed",
+    nothing_found: "No installers to remove right now",
+    nothing_moved: "No installers were removed",
+};
+
 pub const UNINSTALL: Wording = Wording {
     done: "Uninstalled",
     nothing_found: "Nothing to uninstall",
@@ -392,7 +398,7 @@ pub fn render_released(released: &[Released], style: Style) -> String {
         style.dim(&format!(
             " · {} from {}",
             plural(items, "item", "items"),
-            plural(released.len() as u64, "clean", "cleans")
+            plural(released.len() as u64, "run", "runs")
         ))
     );
     out
@@ -402,11 +408,11 @@ pub fn render_history(runs: &[Manifest], now: SystemTime, style: Style) -> Strin
     let mut out = String::new();
     let o = &mut out;
     if runs.is_empty() {
-        let _ = writeln!(o, "\n  {}\n", style.dim("No cleans yet."));
+        let _ = writeln!(o, "\n  {}\n", style.dim("Nothing has been removed yet."));
         return out;
     }
     let held: u64 = runs.iter().map(Manifest::held_bytes).sum();
-    let title = "Clean history";
+    let title = "History";
     let note = if held > 0 {
         format!("{} held for undo", format::bytes(held))
     } else {
@@ -446,7 +452,7 @@ pub fn render_history(runs: &[Manifest], now: SystemTime, style: Style) -> Strin
     }
     let _ = writeln!(o);
     if held > 0 {
-        hint(o, "dkit undo [run]", "put a clean back", style);
+        hint(o, "dkit undo [run]", "put a run back", style);
         hint(o, "dkit release", "free what is held, ends undo", style);
     }
     out
@@ -762,7 +768,7 @@ mod tests {
         assert!(text.contains("2 days ago") && text.contains("held · undo for 5 days"));
         assert!(text.contains("7 days ago") && text.contains("released"));
         assert!(text.contains("undone"));
-        assert!(render_history(&[], now, Style::plain()).contains("No cleans yet."));
+        assert!(render_history(&[], now, Style::plain()).contains("Nothing has been removed yet."));
     }
 
     #[test]
@@ -815,7 +821,7 @@ mod tests {
             },
         ];
         let text = render_released(&released, Style::plain());
-        assert!(text.contains("2.0 GB freed · 3 items from 2 cleans"));
+        assert!(text.contains("2.0 GB freed · 3 items from 2 runs"));
         assert!(render_released(&[], Style::plain()).contains("Nothing is being held"));
     }
 

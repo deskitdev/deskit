@@ -21,8 +21,10 @@ What Deskit does today and what comes next. Order may change; there are no dates
 | [Keep list](commands/keep.md) | Your own list of what clean and purge must never remove |
 | [Purge](commands/purge.md) | Build folders of idle projects: preview, review list, undo |
 | [Uninstall](commands/uninstall.md) | macOS: an app with what it left behind, found by its identifier; undo |
+| [Installers](commands/installers.md) | Installer files in Downloads and Desktop, recognised by content as well as name: preview, review list, always held for undo |
 | [Doctor](commands/doctor.md) | A report that changes nothing: disk nearly full, and on macOS startup items whose program is gone, damaged settings files, snapshots, log size, disk health |
 | [Undo, history and release](commands/undo.md) | Put back a whole run or chosen items, list runs, free held space |
+| [Completion](commands/completion.md) | Tab-completion scripts for bash, zsh, fish, PowerShell and elvish |
 | [AI assistants](mcp.md) | An MCP server: an assistant can look, preview, clean and undo, but not release. Also an [agent skill](automation.md#agent-skill) and `llms.txt` |
 
 ## Next
@@ -37,7 +39,7 @@ What Deskit does today and what comes next. Order may change; there are no dates
 
 | Feature | What it will do |
 |---|---|
-| More to clean | Leftovers of removed apps, old installers, duplicate files |
+| More to clean | Leftovers of removed apps, duplicate files |
 | More to monitor | Temperatures, fans, battery health, alerts |
 | Windows and Linux | Verification on real machines, then platform-specific rules |
 

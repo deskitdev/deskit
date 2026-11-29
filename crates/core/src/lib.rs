@@ -13,6 +13,7 @@ pub mod error;
 pub mod format;
 mod fsutil;
 pub mod held;
+pub mod installers;
 mod plist;
 mod program;
 pub mod purge;

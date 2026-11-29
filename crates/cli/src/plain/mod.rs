@@ -5,13 +5,17 @@
 pub mod analyze;
 pub mod clean;
 pub mod doctor;
+pub mod installers;
 pub mod purge;
 pub mod runs;
 pub mod status;
 pub mod uninstall;
 
+use std::fmt::Write;
 use std::io::IsTerminal;
 use std::path::Path;
+
+use deskit_core::format;
 
 /// How to dress the output for wherever it is going.
 #[derive(Debug, Clone, Copy)]
@@ -211,14 +215,76 @@ pub fn dir_mark(shown: &str) -> char {
     if shown.contains('\\') { '\\' } else { '/' }
 }
 
+/// A number of whole days in its largest sensible unit: `45 days`,
+/// `13 months`, `2 years`.
+fn days_text(days: u64) -> String {
+    match days {
+        0..60 => plural(days, "day", "days"),
+        60..730 => format!("{} months", days / 30),
+        _ => format!("{} years", days / 365),
+    }
+}
+
 /// How long a project has gone without activity, from whole days.
 pub fn idle_text(days: Option<u64>) -> String {
     match days {
         None => "activity unknown".to_string(),
         Some(0) => "active today".to_string(),
-        Some(days @ 1..60) => format!("idle {}", plural(days, "day", "days")),
-        Some(days @ 60..730) => format!("idle {} months", days / 30),
-        Some(days) => format!("idle {} years", days / 365),
+        Some(days) => format!("idle {}", days_text(days)),
+    }
+}
+
+/// How long ago a file arrived, from whole days.
+pub fn age_text(days: Option<u64>) -> String {
+    match days {
+        None => "age unknown".to_string(),
+        Some(0) => "arrived today".to_string(),
+        Some(days) => format!("{} old", days_text(days)),
+    }
+}
+
+/// Width of the bar beside each row of a preview.
+pub const ROW_BAR: usize = 14;
+
+/// One row of a preview: size, an optional share bar, a path, and a note at
+/// the right edge. `whole` leaves a long path uncut, for reading or copying;
+/// otherwise its start is cut, since the end is what tells paths apart.
+pub fn size_row(
+    o: &mut String,
+    bytes: u64,
+    bar: Option<&str>,
+    path: &str,
+    note: &str,
+    whole: bool,
+    style: Style,
+) {
+    // 2 indent + 9 size + 2, then the bar and its 2 when there is one.
+    let lead = 13 + bar.map_or(0, |_| ROW_BAR + 2);
+    let room = style.width.saturating_sub(lead + 2 + columns(note));
+    let path = if whole {
+        path.to_string()
+    } else {
+        squeeze_start(path, room)
+    };
+    let pad = " ".repeat(room.saturating_sub(columns(&path)));
+    let _ = writeln!(
+        o,
+        "  {:>9}  {}{path}{pad}  {}",
+        format::bytes(bytes),
+        bar.map_or(String::new(), |bar| format!("{bar}  ")),
+        style.dim(note)
+    );
+}
+
+/// The line that stands in for rows a preview did not list.
+pub fn more_line(o: &mut String, count: usize, bytes: u64, style: Style) {
+    if count > 0 {
+        let _ = writeln!(
+            o,
+            "  {:>9}  {}",
+            "",
+            style.dim(&format!("+ {count} more · {}", format::bytes(bytes)))
+        );
     }
 }
 
@@ -383,6 +449,16 @@ mod tests {
             (Some(730), "idle 2 years"),
         ] {
             assert_eq!(idle_text(days), text);
+        }
+        for (days, text) in [
+            (None, "age unknown"),
+            (Some(0), "arrived today"),
+            (Some(1), "1 day old"),
+            (Some(59), "59 days old"),
+            (Some(60), "2 months old"),
+            (Some(730), "2 years old"),
+        ] {
+            assert_eq!(age_text(days), text);
         }
     }
 }

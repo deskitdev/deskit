@@ -30,7 +30,7 @@ pub struct Entry {
     here: bool,
 }
 
-pub const ENTRIES: [Entry; 7] = [
+pub const ENTRIES: [Entry; 8] = [
     Entry {
         command: "clean",
         key: 'c',
@@ -50,6 +50,13 @@ pub const ENTRIES: [Entry; 7] = [
         key: 'u',
         title: "Uninstall",
         what: "Remove an app with what it left behind",
+        here: false,
+    },
+    Entry {
+        command: "installers",
+        key: 'i',
+        title: "Installers",
+        what: "Remove installer files you have finished with",
         here: false,
     },
     Entry {
@@ -276,7 +283,7 @@ mod tests {
     #[test]
     fn shows_what_dkit_can_do_and_where() {
         let mut m = menu();
-        let text = render_to_string(96, 15, |frame| draw(frame, &mut m));
+        let text = render_to_string(96, 16, |frame| draw(frame, &mut m));
         assert!(text.contains("Deskit") && text.contains(env!("CARGO_PKG_VERSION")));
         assert!(text.contains("100 GB free of 900 GB on /"), "{text}");
         for entry in &ENTRIES {
@@ -308,14 +315,16 @@ mod tests {
         assert_eq!(press(&mut m, KeyCode::Enter), Some(Some("clean")));
 
         assert_eq!(press(&mut m, KeyCode::Char('2')), Some(Some("purge")));
-        assert_eq!(press(&mut m, KeyCode::Char('6')), Some(Some("doctor")));
-        assert_eq!(press(&mut m, KeyCode::Char('7')), Some(Some("history")));
+        assert_eq!(press(&mut m, KeyCode::Char('4')), Some(Some("installers")));
+        assert_eq!(press(&mut m, KeyCode::Char('7')), Some(Some("doctor")));
+        assert_eq!(press(&mut m, KeyCode::Char('8')), Some(Some("history")));
+        assert_eq!(press(&mut m, KeyCode::Char('i')), Some(Some("installers")));
         assert_eq!(press(&mut m, KeyCode::Char('d')), Some(Some("doctor")));
         assert_eq!(press(&mut m, KeyCode::Char('h')), Some(Some("history")));
         assert_eq!(press(&mut m, KeyCode::Char('u')), Some(Some("uninstall")));
         assert_eq!(press(&mut m, KeyCode::Char('s')), Some(Some("status")));
         assert_eq!(press(&mut m, KeyCode::Char('a')), Some(Some("analyze")));
-        for other in ['0', '8', '9', 'x', 'C', 'D'] {
+        for other in ['0', '9', 'x', 'C', 'D', 'I'] {
             assert!(press(&mut m, KeyCode::Char(other)).is_none(), "{other}");
         }
     }
@@ -329,6 +338,7 @@ mod tests {
         assert_eq!(at(Some("analyze")), Some(Some("analyze")));
         assert_eq!(at(Some("history")), Some(Some("history")));
         assert_eq!(at(Some("doctor")), Some(Some("doctor")));
+        assert_eq!(at(Some("installers")), Some(Some("installers")));
         assert_eq!(at(Some("no-such-command")), Some(Some("clean")));
         assert_eq!(at(None), Some(Some("clean")));
     }
@@ -377,6 +387,6 @@ mod tests {
     #[ignore = "prints a preview, asserts nothing"]
     fn preview_home() {
         let mut m = menu();
-        println!("{}", render_to_string(96, 13, |frame| draw(frame, &mut m)));
+        println!("{}", render_to_string(96, 14, |frame| draw(frame, &mut m)));
     }
 }

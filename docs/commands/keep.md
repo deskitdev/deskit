@@ -1,6 +1,6 @@
 # Keep list
 
-Your own list of what Deskit must never remove, whatever its rules say. Both [`dkit clean`](clean.md) and [`dkit purge`](purge.md) obey it.
+Your own list of what Deskit must never remove, whatever its rules say. [`dkit clean`](clean.md), [`dkit purge`](purge.md), [`dkit installers`](installers.md) and [`dkit uninstall`](uninstall.md) all obey it.
 
 ```sh
 dkit keep                               # show the list

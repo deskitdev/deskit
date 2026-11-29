@@ -11,7 +11,7 @@ use anyhow::Result;
 use clap::builder::styling::{AnsiColor, Style as HelpStyle, Styles};
 use clap::{Parser, Subcommand};
 use deskit_core::held::{self, HOLD_PERIOD, Hold, KeepList, Released, Store};
-use deskit_core::{Env, analyze, clean, doctor, format, purge, status, uninstall};
+use deskit_core::{Env, analyze, clean, doctor, format, installers, purge, status, uninstall};
 use serde::Serialize;
 
 use crate::plain::Style;
@@ -76,7 +76,7 @@ fn banner() -> String {
 }
 
 /// What to type and what it does, for the examples under the help text.
-const EXAMPLES: [(&str, &str); 9] = [
+const EXAMPLES: [(&str, &str); 10] = [
     ("dkit", "Choose a command from a menu"),
     (
         "dkit clean --dry-run",
@@ -86,6 +86,10 @@ const EXAMPLES: [(&str, &str); 9] = [
     (
         "dkit purge ~/code --dry-run",
         "See which build folders under ~/code would go",
+    ),
+    (
+        "dkit installers --dry-run",
+        "See which finished installer files would go",
     ),
     (
         "dkit uninstall <app> --dry-run",
@@ -179,7 +183,15 @@ enum Command {
     /// `dkit undo` puts them back for 7 days. In a terminal this opens a
     /// list to choose an app from, then a list to review.
     Uninstall(UninstallArgs),
-    /// Put back what a clean or purge moved aside.
+    /// Remove installer files you have finished with.
+    ///
+    /// Looks at the top of your Downloads and Desktop folders for disk
+    /// images and packages (.dmg, .pkg, .deb, .rpm, .msi) whose content
+    /// proves what they are. They are moved aside, not deleted: `dkit undo`
+    /// puts them back for 7 days. In a terminal this opens a list to review
+    /// first.
+    Installers(InstallersArgs),
+    /// Put back what an earlier run moved aside.
     ///
     /// On its own this puts back everything the latest run is holding. Name
     /// a run and one or more paths to put back only those.
@@ -191,7 +203,7 @@ enum Command {
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
-    /// List past cleans and purges and whether they can still be undone.
+    /// List past runs and whether they can still be undone.
     History {
         /// Show one run in full: every item, and what became of it.
         run: Option<String>,
@@ -215,13 +227,23 @@ enum Command {
     // The help text explains it under its own heading instead.
     #[command(hide = true)]
     Mcp,
-    /// Delete what earlier cleans are holding. Frees the space, ends undo.
+    /// Delete what earlier runs are holding. Frees the space, ends undo.
     Release {
         /// Run to release, as listed by `dkit history`. Defaults to all.
         run: Option<String>,
         /// Do not ask for confirmation.
         #[arg(long, short)]
         yes: bool,
+    },
+    /// Print a tab-completion script for your shell.
+    ///
+    /// The script is printed and nothing else happens: no file is written
+    /// and your shell's startup files are left alone. To use it, load it
+    /// from your own startup file, for example with
+    /// `source <(dkit completion zsh)` in ~/.zshrc.
+    Completion {
+        /// The shell to print the script for.
+        shell: clap_complete::Shell,
     },
 }
 
@@ -258,6 +280,30 @@ struct UninstallArgs {
     /// Hold everything for undo, including caches and logs.
     #[arg(long, requires = "yes", conflicts_with = "release")]
     hold: bool,
+}
+
+#[derive(clap::Args)]
+struct InstallersArgs {
+    /// Show what would be removed without changing anything.
+    #[arg(long, conflicts_with = "yes")]
+    dry_run: bool,
+    /// Remove without the review screen. Needed when not in a terminal.
+    #[arg(long, short)]
+    yes: bool,
+    /// Only select installers that arrived at least this many days ago. 0
+    /// selects every installer found.
+    #[arg(
+        long,
+        value_name = "DAYS",
+        default_value_t = installers::Options::default().min_age_days
+    )]
+    min_age: u32,
+    /// With --dry-run, list every file instead of the largest few.
+    #[arg(long, requires = "dry_run")]
+    all: bool,
+    /// List the kinds of installer Deskit recognises, then exit.
+    #[arg(long)]
+    kinds: bool,
 }
 
 #[derive(clap::Args)]
@@ -409,6 +455,7 @@ fn run_command(mode: Mode, command: Command) -> Result<()> {
         Command::Clean(args) => run_clean(mode, args),
         Command::Purge(args) => run_purge(mode, args),
         Command::Uninstall(args) => run_uninstall(mode, args),
+        Command::Installers(args) => run_installers(mode, args),
         Command::Undo { run, paths } => {
             let env = Env::from_system()?;
             let here = std::env::current_dir()?;
@@ -439,7 +486,31 @@ fn run_command(mode: Mode, command: Command) -> Result<()> {
         Command::Keep { action } => run_keep(mode, action),
         Command::Mcp => mcp::run(),
         Command::Release { run, yes } => run_release(mode, run, yes),
+        Command::Completion { shell } => {
+            // Built in memory first: the generator stops the program if it
+            // cannot write, and a closed pipe should be an ordinary error.
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut completion_command(), "dkit", &mut script);
+            std::io::stdout().write_all(&script)?;
+            Ok(())
+        }
     }
+}
+
+/// The commands as tab completion should offer them: what the help text
+/// lists. The generator offers every command, hidden or not, so the ones a
+/// person does not type are taken out here.
+fn completion_command() -> clap::Command {
+    use clap::CommandFactory;
+    let full = Cli::command();
+    clap::Command::new("dkit")
+        .version(env!("CARGO_PKG_VERSION"))
+        .args(full.get_arguments().cloned())
+        .subcommands(
+            full.get_subcommands()
+                .filter(|command| !command.is_hide_set())
+                .cloned(),
+        )
 }
 
 fn run_uninstall(mode: Mode, args: UninstallArgs) -> Result<()> {
@@ -863,6 +934,78 @@ fn run_purge(mode: Mode, args: PurgeArgs) -> Result<()> {
     )
 }
 
+/// JSON shape for `installers --dry-run`, marked like a clean preview.
+#[derive(Serialize)]
+struct InstallersDryRun<'a> {
+    dry_run: bool,
+    #[serde(flatten)]
+    plan: &'a installers::Plan,
+}
+
+fn run_installers(mode: Mode, args: InstallersArgs) -> Result<()> {
+    if args.kinds {
+        return emit(mode, &installers::KINDS, || {
+            plain::installers::render_kinds(installers::KINDS, Style::detect())
+        });
+    }
+
+    let env = Env::from_system()?;
+    let keep = KeepList::load(&env)?;
+    let env = env.with_keep(keep.paths);
+    let options = installers::Options {
+        min_age_days: args.min_age,
+    };
+
+    if args.dry_run {
+        let started = Instant::now();
+        let plan = installers::plan(&env, &options, SystemTime::now());
+        return emit(
+            mode,
+            &InstallersDryRun {
+                dry_run: true,
+                plan: &plan,
+            },
+            || {
+                let context = plain::installers::Context {
+                    home: env.home(),
+                    all: args.all,
+                    elapsed: Some(started.elapsed()),
+                };
+                plain::installers::render(&plan, &context, Style::detect())
+            },
+        );
+    }
+
+    let targets = if args.yes {
+        installers::plan(&env, &options, SystemTime::now()).selected_targets()
+    } else if mode.interactive {
+        let disk = status::disk_for(env.home()).ok().flatten();
+        match tui::clean::run_installers(env.clone(), options, disk)? {
+            // Whatever the review says about holding, everything is held.
+            Some(choice) => choice.targets,
+            None => return Err(Cancelled.into()),
+        }
+    } else {
+        anyhow::bail!(
+            "removing installers moves files, so it needs a go-ahead when no one is at the \
+             terminal. Preview with `dkit installers --dry-run`, then run \
+             `dkit installers --yes`. Nothing was changed."
+        );
+    };
+
+    let labels: Vec<(&str, &str)> = installers::KINDS.iter().map(|k| (k.id, k.name)).collect();
+    carry_out(
+        mode,
+        &env,
+        &targets,
+        Hold::Everything,
+        plain::runs::INSTALLERS,
+        &labels,
+        // There is no hold policy to pass on: installers are always held.
+        |targets, env, store, _, now| installers::execute(targets, env, store, now),
+    )
+}
+
 /// Finds build folders, saying where the search is on stderr when a person
 /// is there to read it.
 fn scan_projects(
@@ -936,7 +1079,7 @@ fn run_release(mode: Mode, run: Option<String>, yes: bool) -> Result<()> {
         print!(
             "  Delete {} held by {}? This cannot be undone. [y/N] ",
             format::bytes(held),
-            plain::plural(ids.len() as u64, "clean", "cleans")
+            plain::plural(ids.len() as u64, "run", "runs")
         );
         std::io::stdout().flush()?;
         let mut answer = String::new();

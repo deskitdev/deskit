@@ -35,7 +35,7 @@ These are the rules that matter most. The complete list is in [AGENTS.md](AGENTS
   For uninstall, also set `DESKIT_APPLICATIONS_DIR` to a folder of fake app bundles.
 
 - **Tests never touch the real system.** They use temporary folders and a hand-built environment.
-- **Do not loosen a safety limit to make a rule work.** What clean, purge and uninstall may never take is decided in code (`clean/guard.rs`, `purge/`, `uninstall/`). A new exception is a design decision: raise it in an issue first.
+- **Do not loosen a safety limit to make a rule work.** What clean, purge, installers and uninstall may never take is decided in code (`clean/guard.rs`, `purge/`, `installers/`, `uninstall/`). A new exception is a design decision: raise it in an issue first.
 - **Cleanup rules come from first-hand observation.** Do not copy rule lists or code from other cleanup tools. In the pull request, say where you verified a location.
 - **A rule that costs the user something to get back is off by default.** Only what rebuilds itself may be on by default; a test enforces this.
 

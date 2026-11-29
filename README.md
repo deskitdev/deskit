@@ -25,6 +25,7 @@
 - **Clean**: app caches, logs and leftovers, as a list you can untick before anything is removed.
 - **Purge**: build folders (`node_modules`, `target`, `.venv`, ...) in projects you have not touched lately.
 - **Uninstall**: an app together with what it left behind (macOS).
+- **Installers**: disk images and packages left in Downloads and on the Desktop after you installed what was in them.
 - **Analyze**: what is using disk space, folder by folder, with sizes filling in live.
 - **Status**: live CPU, memory, disks, network and the busiest processes.
 - **Doctor**: a short report of things worth knowing, such as a nearly full disk or a startup item whose program is gone. It only reports.
@@ -70,6 +71,7 @@ dkit clean --dry-run           # what a clean would remove; changes nothing
 dkit clean                     # review the list, untick what stays, confirm
 dkit purge ~/code --dry-run    # build folders in old projects under ~/code
 dkit uninstall                 # choose an app, see what goes with it (macOS)
+dkit installers --dry-run      # installer files you have finished with
 dkit analyze ~                 # explore what is using disk space
 dkit status                    # live system monitor
 dkit doctor                    # a few checks worth knowing about; changes nothing
@@ -77,6 +79,7 @@ dkit undo                      # put back what the last run is holding
 dkit history                   # past runs and what can still be undone
 dkit keep add ~/code/client    # never touch this folder
 dkit release                   # delete what is held now; ends undo
+dkit completion zsh            # print tab completion for your shell
 ```
 
 In a terminal these open an interactive view. Piped, or with `--plain` or `--json`, they print once and exit. Each command has its own page in the [docs](https://deskit.dev/docs), also kept in this repository under [`docs/`](docs/README.md).
@@ -90,12 +93,13 @@ What happens to an item depends on what losing it costs you:
 | Rebuilds itself (app caches, logs) | Freed at once | No, and nothing is lost |
 | Has to be downloaded or rebuilt | Moved aside and held for 7 days, then freed | Yes |
 
-Rules that cost something to get back are off by default. `dkit clean --rules` and `dkit purge --kinds` list everything Deskit can remove and what each costs.
+Rules that cost something to get back are off by default. `dkit clean --rules`, `dkit purge --kinds` and `dkit installers --kinds` list everything Deskit can remove and what each costs.
 
 These limits are in the code and no rule can lift them:
 
 - **Clean** only reaches your home and temp folders. Documents, Desktop, Downloads, Pictures, keys and credentials, app settings and app data are protected, along with any folder that contains them. See [`guard.rs`](crates/core/src/clean/guard.rs).
 - **Purge** only takes a folder with a known name that still has proof a tool made it, such as `node_modules` next to a `package.json`. See [`purge/`](crates/core/src/purge).
+- **Installers** only takes an ordinary file at the top of Downloads or Desktop whose name ends like an installer and whose content proves it is one. It is always held, never deleted at once. See [`installers/`](crates/core/src/installers).
 - **Uninstall** only takes an app bundle from an applications folder, and Library entries whose name carries that app's identifier. It never asks for administrator rights. See [`uninstall/`](crates/core/src/uninstall).
 - Symbolic links are never followed or removed, every item is checked again at the moment it is moved, and nothing on your keep list is ever removed.
 

@@ -13,7 +13,7 @@ use anyhow::Result;
 use deskit_core::clean::{self, Category, Group, Item, Options, Plan, Rule};
 use deskit_core::held::{HOLD_PERIOD, Hold, Recovery, Target};
 use deskit_core::status::Disk;
-use deskit_core::{Env, format, purge, uninstall};
+use deskit_core::{Env, format, installers, purge, uninstall};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -22,7 +22,7 @@ use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 use ratatui::{DefaultTerminal, Frame};
 
 use super::{ACCENT, DIM, dim, hints, is_ctrl_c, panel};
-use crate::plain::{dir_mark, idle_text, squeeze, tilde};
+use crate::plain::{age_text, dir_mark, idle_text, squeeze, tilde};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -63,6 +63,9 @@ pub struct Review {
     verb: &'static str,
     /// A remark shown after an item, per group; empty when there are none.
     notes: Vec<Vec<String>>,
+    /// False when the command holds everything whatever is pressed, so the
+    /// confirmation offers no other way.
+    hold_choice: bool,
 }
 
 impl Review {
@@ -96,6 +99,7 @@ impl Review {
             notice: None,
             verb: "Clean",
             notes: Vec::new(),
+            hold_choice: true,
         }
     }
 
@@ -194,6 +198,52 @@ impl Review {
         review.checked = checked;
         review.notes = notes;
         review.verb = "Purge";
+        review
+    }
+
+    /// A review of installer files, one group per kind. Files that arrived
+    /// recently start unticked. Everything ticked is held: there is no key
+    /// to free it at once.
+    pub fn for_installers(found: &installers::Plan, home: PathBuf, disk: Option<Disk>) -> Self {
+        let mut groups = Vec::new();
+        let (mut checked, mut notes) = (Vec::new(), Vec::new());
+        for kind in installers::KINDS {
+            let of_kind: Vec<&installers::Found> =
+                found.found.iter().filter(|f| f.kind == kind.id).collect();
+            groups.push(Group {
+                rule_id: kind.id.to_string(),
+                name: kind.name.to_string(),
+                description: kind.description.to_string(),
+                category: Category::Temp,
+                recovery: kind.recovery,
+                selected: of_kind.iter().any(|f| f.selected),
+                bytes: of_kind.iter().map(|f| f.bytes).sum(),
+                file_count: of_kind.len() as u64,
+                items: of_kind
+                    .iter()
+                    .map(|f| Item {
+                        path: f.path.clone(),
+                        bytes: f.bytes,
+                        is_dir: false,
+                        file_count: 1,
+                    })
+                    .collect(),
+                unreadable: Vec::new(),
+            });
+            checked.push(of_kind.iter().map(|f| f.selected).collect());
+            notes.push(of_kind.iter().map(|f| age_text(f.age_days)).collect());
+        }
+        let plan = Plan {
+            total_bytes: found.total_bytes,
+            item_count: found.item_count,
+            groups,
+            skipped: Vec::new(),
+        };
+        let mut review = Self::new(plan, home, disk);
+        review.checked = checked;
+        review.notes = notes;
+        review.verb = "Remove";
+        review.hold_choice = false;
         review
     }
 
@@ -339,8 +389,12 @@ impl Review {
                 KeyCode::Enter | KeyCode::Char('y') => {
                     return Some(Some(self.choice(Hold::Costly)));
                 }
-                KeyCode::Char('h') => return Some(Some(self.choice(Hold::Everything))),
-                KeyCode::Char('f') => return Some(Some(self.choice(Hold::Nothing))),
+                KeyCode::Char('h') if self.hold_choice => {
+                    return Some(Some(self.choice(Hold::Everything)));
+                }
+                KeyCode::Char('f') if self.hold_choice => {
+                    return Some(Some(self.choice(Hold::Nothing)));
+                }
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => self.confirming = false,
                 _ => {}
             }
@@ -418,6 +472,20 @@ pub fn run_purge(
             say(&squeeze(&tilde(dir, &home), 60));
         })?;
         Ok(Review::for_purge(&plan, home, disk))
+    })
+}
+
+/// The same review, over the installer files `dkit installers` finds.
+pub fn run_installers(
+    env: Env,
+    options: installers::Options,
+    disk: Option<Disk>,
+) -> Result<Option<Choice>> {
+    review_after(move |say| {
+        say("Downloads and Desktop");
+        let home = env.home().to_path_buf();
+        let plan = installers::plan(&env, &options, SystemTime::now());
+        Ok(Review::for_installers(&plan, home, disk))
     })
 }
 
@@ -711,18 +779,22 @@ fn draw_confirm(frame: &mut Frame, review: &Review) {
     lines.extend([
         Line::default(),
         Line::from(vec![key("enter"), Span::raw(verb.clone())]),
-        Line::from(vec![
-            key("h"),
-            Span::raw(format!(
-                "{verb} and hold everything, so all of it can be undone"
-            )),
-        ]),
-        Line::from(vec![
-            key("f"),
-            Span::raw(format!("{verb} and free all the space now, no undo")),
-        ]),
-        Line::from(vec![key("esc"), Span::raw("go back")]),
     ]);
+    if review.hold_choice {
+        lines.extend([
+            Line::from(vec![
+                key("h"),
+                Span::raw(format!(
+                    "{verb} and hold everything, so all of it can be undone"
+                )),
+            ]),
+            Line::from(vec![
+                key("f"),
+                Span::raw(format!("{verb} and free all the space now, no undo")),
+            ]),
+        ]);
+    }
+    lines.push(Line::from(vec![key("esc"), Span::raw("go back")]));
 
     let area = centered(frame.area(), 74, lines.len() as u16 + 3);
     frame.render_widget(Clear, area);
@@ -1108,6 +1180,86 @@ mod tests {
         let ids: Vec<&str> = choice.targets.iter().map(|t| t.rule_id.as_str()).collect();
         assert_eq!(ids, ["node-modules", "python-venv"]);
         assert!(choice.targets[0].path.ends_with("shop/node_modules"));
+    }
+
+    fn installers_review() -> Review {
+        let found = |file: &str, kind: &str, bytes, age: Option<u64>| {
+            let kind = installers::KINDS.iter().find(|k| k.id == kind).unwrap();
+            installers::Found {
+                kind: kind.id,
+                name: kind.name,
+                path: PathBuf::from(format!("/home/sam/Downloads/{file}")),
+                recovery: kind.recovery,
+                bytes,
+                age_days: age,
+                selected: age.is_some_and(|days| days >= 7),
+            }
+        };
+        let plan = installers::Plan {
+            folders: vec![PathBuf::from("/home/sam/Downloads")],
+            min_age_days: 7,
+            total_bytes: 5 * GB,
+            item_count: 2,
+            found: vec![
+                found("Editor.dmg", "disk-image", 4 * GB, Some(400)),
+                found("Browser.dmg", "disk-image", 2 * GB, Some(3)),
+                found("tool.pkg", "mac-package", GB, Some(45)),
+            ],
+            skipped: Vec::new(),
+            unreadable: Vec::new(),
+        };
+        Review::for_installers(&plan, PathBuf::from("/home/sam"), None)
+    }
+
+    #[test]
+    fn installers_review_ticks_old_files_and_offers_no_way_to_skip_the_hold() {
+        let mut r = installers_review();
+        assert_eq!((r.selected_bytes(), r.selected_count()), (5 * GB, 2));
+        let text = screen(&mut r);
+        assert!(text.contains(" Remove  5.0 GB ticked"), "{text}");
+        assert!(text.contains("Disk images") && text.contains("of 6.0 GB"));
+        assert!(text.contains("macOS packages"));
+        assert!(text.contains("re-downloads when needed"));
+        assert!(text.contains("enter remove"));
+        // Kinds with nothing found are not listed.
+        assert!(!text.contains("Debian") && !text.contains("RPM"));
+
+        press(&mut r, KeyCode::Right); // open Disk images
+        let text = screen(&mut r);
+        assert!(
+            text.contains("~/Downloads/Editor.dmg  13 months old"),
+            "{text}"
+        );
+        assert!(text.contains("~/Downloads/Browser.dmg  3 days old"));
+
+        press(&mut r, KeyCode::Enter);
+        assert!(r.confirming);
+        let text = screen(&mut r);
+        assert!(text.contains("Remove 2 items · 5.0 GB?"), "{text}");
+        assert!(text.contains("5.0 GB is moved aside, not deleted") && text.contains("7 days"));
+        assert!(!text.contains("free all the space now"));
+        assert!(!text.contains("hold everything"));
+        // The keys that choose another hold elsewhere do nothing here.
+        assert!(press(&mut r, KeyCode::Char('f')).is_none());
+        assert!(press(&mut r, KeyCode::Char('h')).is_none());
+        assert!(r.confirming);
+        let choice = press(&mut r, KeyCode::Enter).unwrap().unwrap();
+        assert_ne!(choice.hold, Hold::Nothing);
+        let ids: Vec<&str> = choice.targets.iter().map(|t| t.rule_id.as_str()).collect();
+        assert_eq!(ids, ["disk-image", "mac-package"]);
+        assert!(choice.targets[0].path.ends_with("Downloads/Editor.dmg"));
+        assert!(choice.targets.iter().all(|t| !t.is_dir));
+    }
+
+    /// `cargo test -p deskit preview -- --ignored --nocapture`
+    #[test]
+    #[ignore = "prints a preview, asserts nothing"]
+    fn preview_installers() {
+        let mut r = installers_review();
+        press(&mut r, KeyCode::Right);
+        println!("{}", render_to_string(96, 12, |frame| draw(frame, &mut r)));
+        press(&mut r, KeyCode::Enter);
+        println!("{}", render_to_string(96, 14, |frame| draw(frame, &mut r)));
     }
 
     /// `cargo test -p deskit preview -- --ignored --nocapture`

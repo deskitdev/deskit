@@ -10,7 +10,9 @@ use deskit_core::purge::{Found, Kind, Plan};
 use deskit_core::status::Disk;
 
 use super::clean::recovery;
-use super::{Style, columns, dir_mark, fraction, idle_text, plural, squeeze, squeeze_start, tilde};
+use super::{
+    ROW_BAR, Style, dir_mark, fraction, idle_text, more_line, plural, size_row, squeeze, tilde,
+};
 
 pub struct Context<'a> {
     pub home: &'a Path,
@@ -24,7 +26,6 @@ pub struct Context<'a> {
 const SELECTED_SHOWN: usize = 12;
 const ACTIVE_SHOWN: usize = 5;
 const UNREADABLE_SHOWN: usize = 5;
-const BAR: usize = 14;
 
 pub fn render(plan: &Plan, ctx: &Context, style: Style) -> String {
     let mut out = String::new();
@@ -58,7 +59,7 @@ pub fn render(plan: &Plan, ctx: &Context, style: Style) -> String {
             SELECTED_SHOWN
         };
         for found in selected.iter().take(shown) {
-            let bar = style.share_bar(fraction(found.bytes, largest), BAR, |s| style.hue(0, s));
+            let bar = style.share_bar(fraction(found.bytes, largest), ROW_BAR, |s| style.hue(0, s));
             row(o, found, Some(&bar), ctx, style);
         }
         more(o, &selected, shown, style);
@@ -211,40 +212,12 @@ fn row(o: &mut String, found: &Found, bar: Option<&str>, ctx: &Context, style: S
     let mut path = tilde(&found.path, ctx.home);
     path.push(dir_mark(&path));
     let idle = idle_text(found.idle_days);
-    // 2 indent + 9 size + 2, then the bar and its 2 when there is one.
-    let lead = 13 + bar.map_or(0, |_| BAR + 2);
-    let room = style.width.saturating_sub(lead + 2 + columns(&idle));
-    // --all is for reading or copying exact paths, so leave them whole.
-    // Otherwise keep the end: the project's name is what tells folders apart.
-    let path = if ctx.all {
-        path
-    } else {
-        squeeze_start(&path, room)
-    };
-    let pad = " ".repeat(room.saturating_sub(columns(&path)));
-    let _ = writeln!(
-        o,
-        "  {:>9}  {}{path}{pad}  {}",
-        format::bytes(found.bytes),
-        bar.map_or(String::new(), |bar| format!("{bar}  ")),
-        style.dim(&idle)
-    );
+    size_row(o, found.bytes, bar, &path, &idle, ctx.all, style);
 }
 
 fn more(o: &mut String, list: &[&Found], shown: usize, style: Style) {
-    if list.len() > shown {
-        let rest = &list[shown..];
-        let _ = writeln!(
-            o,
-            "  {:>9}  {}",
-            "",
-            style.dim(&format!(
-                "+ {} more · {}",
-                rest.len(),
-                format::bytes(rest.iter().map(|f| f.bytes).sum())
-            ))
-        );
-    }
+    let rest = &list[list.len().min(shown)..];
+    more_line(o, rest.len(), rest.iter().map(|f| f.bytes).sum(), style);
 }
 
 pub fn render_kinds(kinds: &[Kind], style: Style) -> String {
@@ -287,6 +260,7 @@ mod tests {
     use deskit_core::held::Recovery;
     use deskit_core::purge::{KINDS, Skipped};
 
+    use super::super::columns;
     use super::*;
 
     const GB: u64 = deskit_core::format::BASE.pow(3);

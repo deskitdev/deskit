@@ -5,7 +5,7 @@
 Things to know before using or recommending it:
 
 - Every command that removes files has a preview (`--dry-run`) and does nothing without a go-ahead (`--yes`) outside a terminal.
-- Removed files that cost something to get back are held for 7 days and `dkit undo` puts them back. Only `dkit release`, or `--release`, deletes for good.
+- Removed files that cost something to get back are held for 7 days and `dkit undo` puts them back. Only `dkit release`, or `--release`, deletes for good. `dkit installers` has no `--release`: installer files are always held.
 - Every command prints JSON with `--json`.
 - AI assistants should use the MCP server (`dkit mcp`) where they can. It only removes what a preview showed, and anything a person could miss stays held for 7 days: only the person can end that early.
 - Status: early. Tested on macOS only; Windows and Linux are untested on real machines.
@@ -42,10 +42,12 @@ Installing changes the person's machine and their assistant's setup. Do it when 
 - [clean](docs/commands/clean.md): caches, logs and leftovers; rules, costs, and what can never be cleaned
 - [purge](docs/commands/purge.md): build and dependency folders in projects that have been idle
 - [uninstall](docs/commands/uninstall.md): an app together with the settings, data and caches it left behind (macOS only)
+- [installers](docs/commands/installers.md): installer files (.dmg, .pkg, .deb, .rpm, .msi) at the top of Downloads and Desktop, recognised by content as well as name; always held for undo
 - [undo, history and release](docs/commands/undo.md): put items back, see past runs, free held space
 - [keep](docs/commands/keep.md): the user's list of what must never be removed
 - [analyze](docs/commands/analyze.md): what is using disk space, folder by folder
 - [status](docs/commands/status.md): CPU, memory, disks, network and processes
+- [completion](docs/commands/completion.md): prints a tab-completion script for bash, zsh, fish, PowerShell or elvish; writes nothing
 - [doctor](docs/commands/doctor.md): a read-only report of a few checks (disk nearly full; on macOS also startup items whose program is gone, unreadable settings files, snapshots, log size, disk health); fixes nothing
 
 ## Optional

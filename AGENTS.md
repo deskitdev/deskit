@@ -34,11 +34,13 @@ This program moves and deletes files on real machines. These rules are not negot
 
 5. **Uninstall has its own limits too, in [`uninstall/`](crates/core/src/uninstall).** It reaches app bundles and the Library folders clean is barred from, so it takes only a bundle from an applications folder and entries whose name carries that app's bundle identifier. A display name is never enough to remove something. Never run it against the machine's real apps: set `DESKIT_APPLICATIONS_DIR` to a folder of fake bundles, alongside a fake `HOME`.
 
-6. **The MCP server must not gain a way to make a removal final.** In [`mcp/tools.rs`](crates/cli/src/mcp/tools.rs): no release tool, no way to skip holding, no way to shorten the keep list, and removing only by a token from a preview. A test enforces the first three; keep it passing rather than editing it.
+6. **Installers has its own limits too, in [`installers/`](crates/core/src/installers).** It works in Downloads and Desktop, where clean may never go, so it takes only an ordinary file at the top of one of those two folders whose name ends like a known kind of installer and whose content proves it is one. Never add a kind that a name alone can match, or one whose content cannot be told from something a person keeps (`.exe`, `.zip`, `.iso`). Check each signature against a real file of that type, and test the near misses. Installers are always held: it has no way to free one at once, and must not gain one.
 
-7. **Cleanup rules and purge kinds come from first-hand observation.** Do not copy code or rule lists from other cleanup tools. Describe where you verified a location in the pull request.
+7. **The MCP server must not gain a way to make a removal final.** In [`mcp/tools.rs`](crates/cli/src/mcp/tools.rs): no release tool, no way to skip holding, no way to shorten the keep list, and removing only by a token from a preview. A test enforces the first three; keep it passing rather than editing it.
 
-8. **Ask before every commit or pull request,** and add no AI attribution to either. Commit messages are short: a Conventional Commits subject, and a few terse bullets only when the reason is not obvious from the diff.
+8. **Cleanup rules, purge kinds and installer kinds come from first-hand observation.** Do not copy code or rule lists from other cleanup tools. Describe where you verified a location in the pull request.
+
+9. **Ask before every commit or pull request,** and add no AI attribution to either. Commit messages are short: a Conventional Commits subject, and a few terse bullets only when the reason is not obvious from the diff.
 
 ## Layout
 
@@ -73,6 +75,10 @@ crates/core          deskit-core: all logic. No UI, no printing.
     │   ├── mod.rs       plan() and execute()
     │   ├── kinds.rs     the folder kinds and the proof each needs
     │   └── location.rs  where a build folder may be
+    ├── installers/  installer files in Downloads and Desktop
+    │   ├── mod.rs       plan() and execute(); always held
+    │   ├── kinds.rs     the file kinds and the content each must show
+    │   └── location.rs  where an installer file may be
     └── uninstall/   an app with what it left behind (macOS)
         └── mod.rs       list(), plan(), location(), execute()
 crates/cli           deskit: the dkit binary

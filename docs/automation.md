@@ -21,7 +21,7 @@ A skill is advice the agent is expected to follow. Unlike [`dkit mcp`](mcp.md), 
 1. **No interactive screen without a terminal.** When output is piped or redirected, or with `--plain` or `--json`, every command prints once and exits.
 2. **`--json` works on every command** and prints one JSON document on stdout.
 3. **Errors go to stderr** and the exit code is `1`. With `--json` the error is `{"error": "..."}`.
-4. **Nothing that changes files runs without a go-ahead.** Outside a terminal, `dkit clean`, `dkit purge`, `dkit uninstall` and `dkit release` refuse unless `--yes` is given.
+4. **Nothing that changes files runs without a go-ahead.** Outside a terminal, `dkit clean`, `dkit purge`, `dkit installers`, `dkit uninstall` and `dkit release` refuse unless `--yes` is given.
 5. **Colour is off when piped.** `NO_COLOR=1` forces it off, `FORCE_COLOR=1` forces it on.
 
 ## Safe to run at any time
@@ -38,6 +38,8 @@ dkit purge <path> --dry-run --json
 dkit uninstall --list --json
 dkit uninstall <app> --dry-run --json
 dkit purge --kinds --json
+dkit installers --dry-run --json
+dkit installers --kinds --json
 dkit history --json
 dkit history <run-id> --json
 dkit keep --json
@@ -51,8 +53,9 @@ dkit clean --yes --hold --json      # hold everything; all of it can be undone
 dkit clean --yes --release --json   # free everything at once; nothing can be undone
 dkit purge <path> --yes --json      # move idle projects' build folders aside; undo for 7 days
 dkit purge <path> --yes --release --json   # delete them at once; cannot be undone
+dkit installers --yes --json        # move finished installer files aside; undo for 7 days
 dkit uninstall <app> --yes --json   # move an app and its files aside; undo for 7 days (macOS)
-dkit undo --json                    # put back everything the last clean or purge holds
+dkit undo --json                    # put back everything the last run holds
 dkit undo <run-id> --json
 dkit undo <run-id> <path>... --json # only these items, or what was inside these folders
 dkit release --yes --json           # delete everything being held
@@ -167,6 +170,41 @@ Only use `--release` or `dkit release` when the person asks for the space to be 
 - `--min-age <days>` changes what is selected (default 30; 0 selects everything).
 
 `dkit purge --yes --json` prints the same shape as `dkit clean --yes --json`. Before purging for someone, show them the preview: build folders take time and bandwidth to get back.
+
+`dkit installers --dry-run --json`
+
+```json
+{
+  "dry_run": true,
+  "folders": ["/Users/sam/Downloads", "/Users/sam/Desktop"],
+  "min_age_days": 7,
+  "total_bytes": 734003200,
+  "item_count": 1,
+  "found": [
+    {
+      "kind": "disk-image",
+      "name": "Disk images",
+      "path": "/Users/sam/Downloads/Editor.dmg",
+      "recovery": "download",
+      "bytes": 734003200,
+      "age_days": 45,
+      "selected": true
+    }
+  ],
+  "skipped": [{ "path": "/Users/sam/Downloads/notes.dmg", "reason": "its content is not what its name says" }],
+  "unreadable": []
+}
+```
+
+- `folders` are the folders that were looked in: Downloads and Desktop in the home folder, where they exist. Only their top level is read.
+- `found` is largest first and includes recent installers with `"selected": false`. `total_bytes` and `item_count` cover selected files only.
+- `age_days` is whole days since the file arrived or last changed, or `null` when that could not be worked out; such files are not selected.
+- `--min-age <days>` changes what is selected (default 7; 0 selects everything).
+- `skipped` lists entries named like an installer that were left alone. Files with other names are not mentioned at all.
+
+`dkit installers --yes --json` prints the same shape as `dkit clean --yes --json`. `freed_*` is always zero: installers are held, and there is no `--release` or `--hold` here. `dkit installers --kinds --json` prints an array of kinds, each with `id`, `extensions`, `name`, `description`, `recovery` and `proof`.
+
+`dkit completion <shell>` prints a shell script, not JSON, whatever options are given. See [Completion](commands/completion.md).
 
 `dkit uninstall --list --json` prints an array of apps, each with `name`, `bundle_id`, `version`, `path` and `blocked` (`null`, or the reason it cannot be removed).
 

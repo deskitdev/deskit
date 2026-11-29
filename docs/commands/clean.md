@@ -44,7 +44,7 @@ The preview and the confirmation both show how much falls on each side before an
 
 ```sh
 dkit undo       # put back what the last clean is holding
-dkit history    # past cleans and how long each can still be undone
+dkit history    # past runs and how long each can still be undone
 dkit release    # delete what is being held, freeing the space now
 ```
 

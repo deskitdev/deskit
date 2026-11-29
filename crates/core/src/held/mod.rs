@@ -324,11 +324,12 @@ fn put_back(
 ) -> std::result::Result<(), String> {
     // The record could have been edited, so an item only goes back to a
     // place one of the commands could have taken it from: somewhere a clean
-    // may reach, a build folder's place inside a project, or where an app
-    // or its files were.
+    // may reach, a build folder's place inside a project, where an app or
+    // its files were, or an installer's place in Downloads or on the Desktop.
     if let Err(reason) = guard.check(original) {
         crate::purge::location(env, original)
             .or_else(|_| crate::uninstall::location(env, original))
+            .or_else(|_| crate::installers::location(env, original))
             .map_err(|_| reason.to_string())?;
     }
     if let Some(parent) = original.parent() {

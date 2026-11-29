@@ -39,13 +39,14 @@ Safe to run without asking. Add `--json` to any of them and read the fields rath
 | What is using the disk | `dkit analyze <folder> --json`, then again on a large entry |
 | What a clean would remove | `dkit clean --dry-run --json` |
 | What a purge would remove | `dkit purge <folder> --dry-run --json` |
+| Which finished installers could go | `dkit installers --dry-run --json` |
 | Which apps are installed | `dkit uninstall --list --json` (macOS) |
 | What removing an app would take | `dkit uninstall <app> --dry-run --json` (macOS) |
 | Why the machine is slow | `dkit status --json` |
 | Whether anything is worth a look | `dkit doctor --json` |
 | What past cleanups removed | `dkit history --json`, then `dkit history <run-id> --json` |
 | What is protected | `dkit keep --json` |
-| What the rules cover | `dkit clean --rules --json`, `dkit purge --kinds --json` |
+| What the rules cover | `dkit clean --rules --json`, `dkit purge --kinds --json`, `dkit installers --kinds --json` |
 
 Without `--json` or `--plain`, some commands open a full-screen view when run in a terminal. Always pass one of the two.
 
@@ -77,6 +78,19 @@ dkit purge <folder> --yes --json
 - Only projects with no activity for 30 days are selected. `--min-age <days>` changes that; `--min-age 0` selects everything found. Do not lower it unless the person asks.
 - Say which projects are affected. After a purge they must install or build again before working on those projects.
 - To purge only some projects, pass those project folders as the paths.
+
+**Installers** covers installer files the person has finished with: `.dmg`, `.pkg`, `.deb`, `.rpm` and `.msi` files at the top of their Downloads and Desktop folders.
+
+```sh
+dkit installers --dry-run --json
+dkit installers --yes --json
+```
+
+- It takes no folder. It never looks below the top of those two folders, and it only takes a file whose content proves what it is.
+- Only installers that arrived at least 7 days ago are selected. `--min-age <days>` changes that. Do not lower it unless the person asks: a recent installer may not have been run yet.
+- Name the files in the preview. Whether an installer was actually run cannot be known, so the person decides.
+- Everything it removes is held for 7 days. It has no way to delete at once.
+- On macOS the system may ask the person to let the terminal read Downloads or Desktop. If a folder is under `unreadable`, say so; do not try another way in.
 
 **Uninstall** removes one app with the settings, data and caches filed under its identifier. macOS only.
 
@@ -123,7 +137,8 @@ Nothing on the keep list, or inside a folder on it, is ever cleaned or purged. U
 
 Give them the command and stop:
 
-- `dkit clean`, `dkit purge` and `dkit uninstall` without `--yes`: a list to tick through by hand.
+- `dkit clean`, `dkit purge`, `dkit installers` and `dkit uninstall` without `--yes`: a list to tick through by hand.
+- `dkit completion <shell>`: it prints a script for their shell. Do not add it to their startup files unasked.
 - `dkit release`: delete held items for good.
 - `dkit keep remove <path>`: remove a protection.
 

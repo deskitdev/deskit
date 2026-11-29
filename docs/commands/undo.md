@@ -1,9 +1,9 @@
 # Undo, history and release
 
-[`dkit clean`](clean.md), [`dkit purge`](purge.md) and [`dkit uninstall`](uninstall.md) do not delete things where they stand. Every item is first moved into Deskit's own holding folder. From there it is either freed at once or held for a while, and what is held can be put back.
+[`dkit clean`](clean.md), [`dkit purge`](purge.md), [`dkit installers`](installers.md) and [`dkit uninstall`](uninstall.md) do not delete things where they stand. Every item is first moved into Deskit's own holding folder. From there it is either freed at once or held for a while, and what is held can be put back.
 
 ```sh
-dkit undo       # put back what the last clean or purge is holding
+dkit undo       # put back what the last run is holding
 dkit history    # what was cleaned, and what can still be undone
 dkit release    # delete what is being held, freeing the space now
 ```
@@ -24,7 +24,7 @@ The preview and the confirmation both show how much falls on each side before an
 | Hold everything, so all of it can be undone | `h` | `--hold` |
 | Free everything at once, with no undo | `f` | `--release` |
 
-Held items still take up space. A clean or purge that holds 20 GB frees that 20 GB only when the 7 days are over, or when you release it.
+Held items still take up space. A run that holds 20 GB frees that 20 GB only when the 7 days are over, or when you release it.
 
 ## Undo
 
