@@ -145,7 +145,8 @@ enum Command {
     /// Show CPU, memory, disk, network and the busiest processes.
     ///
     /// Opens a live dashboard in a terminal. Prints a single snapshot when
-    /// piped, or with --plain or --json.
+    /// piped, or with --plain or --json. Battery, temperatures and disk
+    /// activity are shown where the system reports them.
     Status {
         /// Number of processes to list in the plain and JSON output.
         #[arg(long, default_value_t = 5)]
@@ -181,7 +182,8 @@ enum Command {
     /// Show what is using disk space under a directory.
     ///
     /// Opens an interactive explorer in a terminal. Prints a single report
-    /// when piped, or with --plain or --json.
+    /// when piped, or with --plain or --json. Entries that `dkit clean` or
+    /// `dkit purge` covers are marked; their previews say what would go.
     #[command(visible_alias = "analyse")]
     Analyze {
         /// Directory to scan. Defaults to the current directory.
@@ -214,7 +216,8 @@ enum Command {
     ///
     /// The app and its settings and data are moved aside, not deleted:
     /// `dkit undo` puts them back for 7 days. In a terminal this opens a
-    /// list to choose an app from, then a list to review.
+    /// list to choose from, then a list to review. Several apps can be
+    /// named: all of them are removed in one run, or none is.
     Uninstall(UninstallArgs),
     /// Remove installer files you have finished with.
     ///
@@ -336,16 +339,17 @@ struct RemoveArgs {
 
 #[derive(clap::Args)]
 struct UninstallArgs {
-    /// The app: its name, its bundle identifier or its path.
-    app: Option<String>,
+    /// The apps: each by its name, its bundle identifier or its path.
+    #[arg(value_name = "APP")]
+    apps: Vec<String>,
     /// List the apps Deskit can see, and which it can remove.
-    #[arg(long, conflicts_with_all = ["app", "dry_run", "yes"])]
+    #[arg(long, conflicts_with_all = ["apps", "dry_run", "yes"])]
     list: bool,
     /// Show what would be removed without changing anything.
-    #[arg(long, requires = "app", conflicts_with_all = ["yes", "release", "hold"])]
+    #[arg(long, requires = "apps", conflicts_with_all = ["yes", "release", "hold"])]
     dry_run: bool,
     /// Uninstall without the review screen. Needed when not in a terminal.
-    #[arg(long, short, requires = "app")]
+    #[arg(long, short, requires = "apps")]
     yes: bool,
     /// Free all the space straight away. Nothing can be undone.
     #[arg(long, requires = "yes")]
@@ -612,7 +616,13 @@ fn run_command(mode: Mode, command: Command) -> Result<()> {
             top_files,
         } => {
             let root = path.unwrap_or_else(|| PathBuf::from("."));
-            let report = analyze::scan(&root, &analyze::Options { top_files })?;
+            let mut report = analyze::scan(&root, &analyze::Options { top_files })?;
+            // Says which entries a cleanup command covers. A machine with
+            // no home folder to resolve the rules against gets the sizes
+            // without the marks.
+            if let Ok(env) = Env::from_system() {
+                analyze::Marker::new(&env).mark(&mut report);
+            }
             // JSON consumers get every entry; --limit only trims the text view.
             emit(mode, &report, || {
                 plain::analyze::render(&report, limit, Style::detect())
@@ -902,61 +912,96 @@ fn run_uninstall(mode: Mode, args: UninstallArgs) -> Result<()> {
     let running = status::running_programs()?;
     let apps = uninstall::list(&env, &running)?;
 
-    let app = match args.app {
-        Some(query) if !args.list => uninstall::find(&query, &apps)?,
-        // No app named: a person chooses one; anything else gets the list.
-        None if !args.list && mode.interactive => match tui::apps::run(apps.clone())? {
-            Some(app) => app,
-            None => return Err(Cancelled.into()),
-        },
-        _ => {
-            return emit(mode, &apps, || {
-                plain::uninstall::render_apps(&apps, Style::detect())
-            });
+    // Every app named is found before anything else happens, so a name that
+    // is wrong stops the command while nothing has changed.
+    let chosen = if !args.apps.is_empty() {
+        uninstall::find_all(&args.apps, &apps)?
+    } else if !args.list && mode.interactive {
+        // No app named: a person chooses; anything else gets the list.
+        let picked = tui::apps::run(apps.clone())?;
+        if picked.is_empty() {
+            return Err(Cancelled.into());
         }
+        picked
+    } else {
+        return emit(mode, &apps, || {
+            plain::uninstall::render_apps(&apps, Style::detect())
+        });
     };
-    let plan = uninstall::plan(&app, &apps, &env);
+    let several = uninstall::plan_several(&chosen, &apps, &env);
 
     if args.dry_run {
+        /// One app keeps the shape it has always had; several are listed
+        /// under `apps` with their total.
         #[derive(Serialize)]
-        struct Preview<'a> {
+        struct Preview<'a, T: Serialize> {
             dry_run: bool,
             #[serde(flatten)]
-            plan: &'a uninstall::Plan,
+            plan: &'a T,
         }
-        return emit(
-            mode,
-            &Preview {
-                dry_run: true,
-                plan: &plan,
-            },
-            || plain::uninstall::render(&plan, env.home(), Style::detect()),
-        );
+        return match several.apps.as_slice() {
+            [plan] => emit(
+                mode,
+                &Preview {
+                    dry_run: true,
+                    plan,
+                },
+                || plain::uninstall::render(plan, env.home(), Style::detect()),
+            ),
+            _ => emit(
+                mode,
+                &Preview {
+                    dry_run: true,
+                    plan: &several,
+                },
+                || plain::uninstall::render_several(&several, env.home(), Style::detect()),
+            ),
+        };
     }
-    if let Some(reason) = &app.blocked {
-        anyhow::bail!(
-            "{} cannot be removed: it {reason}. Nothing was changed.",
-            app.name
-        );
+    // One app that cannot go stops them all: a run that removed some of
+    // what was named and not the rest would have to be read closely to know
+    // which.
+    let blocked = several.blocked();
+    if !blocked.is_empty() {
+        let reasons: Vec<String> = blocked
+            .iter()
+            .map(|(app, reason)| format!("{} cannot be removed: it {reason}.", app.name))
+            .collect();
+        anyhow::bail!("{} Nothing was changed.", reasons.join(" "));
     }
 
     let (targets, hold) = if args.yes {
-        (plan.selected_targets(), hold_from(args.release, args.hold))
+        (
+            several.selected_targets(),
+            hold_from(args.release, args.hold),
+        )
     } else if mode.interactive {
         let disk = status::disk_for(env.home()).ok().flatten();
-        match tui::clean::run_uninstall(plan, env.home().to_path_buf(), disk)? {
+        match tui::clean::run_uninstall(several.apps.clone(), env.home().to_path_buf(), disk)? {
             Some(choice) => (choice.targets, choice.hold),
             None => return Err(Cancelled.into()),
         }
     } else {
+        // As it would be typed again: a name with a space needs quotes.
+        let names: Vec<String> = chosen
+            .iter()
+            .map(|app| match app.name.contains(' ') {
+                true => format!("\"{}\"", app.name),
+                false => app.name.clone(),
+            })
+            .collect();
         anyhow::bail!(
             "uninstalling moves an app and its data, so it needs a go-ahead when no one is at \
-             the terminal. Preview with `dkit uninstall {name} --dry-run`, then run \
-             `dkit uninstall {name} --yes`. Nothing was changed.",
-            name = app.name
+             the terminal. Preview with `dkit uninstall {names} --dry-run`, then run \
+             `dkit uninstall {names} --yes`. Nothing was changed.",
+            names = names.join(" ")
         );
     };
 
+    let labels: Vec<(&str, &str)> = chosen
+        .iter()
+        .map(|app| (app.bundle_id.as_str(), app.name.as_str()))
+        .collect();
     carry_out(
         mode,
         &env,
@@ -964,7 +1009,7 @@ fn run_uninstall(mode: Mode, args: UninstallArgs) -> Result<()> {
         hold,
         Told {
             wording: plain::runs::UNINSTALL,
-            labels: &[(app.bundle_id.as_str(), app.name.as_str())],
+            labels: &labels,
             roots: None,
         },
         uninstall::execute,

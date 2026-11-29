@@ -14,6 +14,10 @@ use ratatui::widgets::{Paragraph, Row, Sparkline, Table};
 use ratatui::{DefaultTerminal, Frame};
 
 use super::{ACCENT, bar, dim, fraction, hints, is_ctrl_c, level_color, panel};
+use crate::plain::status::{battery_facts, battery_wear, disk_io_text, temperature_facts};
+
+/// How many temperatures the processor panel has room to name.
+const TEMPERATURES_SHOWN: usize = 3;
 
 const REFRESH: Duration = Duration::from_secs(1);
 const HISTORY: usize = 240;
@@ -168,6 +172,12 @@ fn draw_header(frame: &mut Frame, area: Rect, snap: &Snapshot) {
     if let Some(secs) = host.uptime_secs {
         spans.push(dim(format!(" · up {}", format::duration(secs))));
     }
+    // Last on the line, so a narrow terminal cuts it before anything else.
+    if let Some(battery) = &snap.battery {
+        let mut facts = battery_facts(battery);
+        facts.extend(battery_wear(battery));
+        spans.push(dim(format!(" · battery {}", facts.join(", "))));
+    }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
@@ -188,8 +198,18 @@ fn draw_cpu(frame: &mut Frame, area: Rect, app: &App) {
     if inner.height == 0 {
         return;
     }
-    let [summary, history] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+    // A line for temperatures only on a machine that reports some.
+    let temperatures = temperature_facts(&app.snap, TEMPERATURES_SHOWN);
+    let [summary, sensors, history] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(u16::from(!temperatures.is_empty())),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+    frame.render_widget(
+        Paragraph::new(Line::from(dim(format!(" {}", temperatures.join(" · "))))),
+        sensors,
+    );
 
     let load = f64::from(cpu.usage_percent) / 100.0;
     let color = level_color(load);
@@ -272,7 +292,10 @@ fn usage_line(label: &str, used: f64, width: usize, used_bytes: u64, total: u64)
 }
 
 fn draw_disks(frame: &mut Frame, area: Rect, snap: &Snapshot) {
-    let block = panel("Disks");
+    let block = panel(match &snap.disk_io {
+        Some(io) => format!("Disks · {}", disk_io_text(io)),
+        None => "Disks".to_string(),
+    });
     let inner = block.inner(area);
     let width = bar_width(inner, 44);
     let lines: Vec<Line> = if snap.disks.is_empty() {
@@ -407,6 +430,52 @@ mod tests {
     fn dashboard_survives_tiny_and_narrow_terminals() {
         let app = App::new().unwrap();
         for (w, h) in [(1, 1), (10, 3), (30, 8), (200, 12), (40, 60)] {
+            render_to_string(w, h, |frame| draw(frame, &app));
+        }
+    }
+
+    #[test]
+    fn readings_show_only_when_the_system_gives_them() {
+        use deskit_core::status::{Battery, BatteryState, DiskIo};
+
+        use crate::plain::status::tests::{bare, battery, reading};
+
+        let mut app = App::new().unwrap();
+        app.snap = bare();
+        let without = render_to_string(110, 34, |frame| draw(frame, &app));
+        for absent in ["battery", "°C", "read "] {
+            assert!(!without.contains(absent), "{absent:?} in:\n{without}");
+        }
+
+        app.snap.battery = Some(Battery {
+            time_to_empty_secs: Some(16_140),
+            cycle_count: Some(36),
+            health_percent: Some(99.79),
+            ..battery(BatteryState::Discharging)
+        });
+        app.snap.temperatures = vec![
+            reading("NAND CH0 temp", 35.2),
+            reading("PMU tdie1", 37.1),
+            reading("PMU tdie6", 38.4),
+        ];
+        app.snap.disk_io = Some(DiskIo {
+            read_bytes_per_sec: 0,
+            written_bytes_per_sec: 0,
+        });
+        let screen = render_to_string(110, 34, |frame| draw(frame, &app));
+        for expected in [
+            "battery 57%, on battery, 4h 29m left, 36 cycles",
+            "PMU tdie6 38°C · NAND CH0 temp 35°C",
+            "Disks · read 0 B/s · write 0 B/s",
+            "CPU",
+            "12.5%",
+        ] {
+            assert!(
+                screen.contains(expected),
+                "missing {expected:?} in:\n{screen}"
+            );
+        }
+        for (w, h) in [(1, 1), (10, 3), (30, 8), (200, 12), (40, 60), (80, 24)] {
             render_to_string(w, h, |frame| draw(frame, &app));
         }
     }

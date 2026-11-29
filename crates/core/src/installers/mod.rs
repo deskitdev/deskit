@@ -7,6 +7,9 @@
 //! link or a folder, whose name ends like a known kind of installer and
 //! whose content proves it is one. A name alone is never enough.
 //!
+//! A Desktop or Downloads folder that a cloud service keeps in sync is not
+//! looked in at all: see [`cloud`](crate::cloud).
+//!
 //! [`plan`] only reads. [`execute`] checks every file again at the moment it
 //! is moved, then hands it to the same holding store a clean uses, so undo,
 //! history and release work the same way. An installer has to be downloaded
@@ -25,6 +28,7 @@ pub use self::kinds::{KINDS, Kind};
 use self::location::folders;
 pub(crate) use self::location::location;
 use crate::Result;
+use crate::cloud::{self, Cloud};
 use crate::env::Env;
 use crate::fsutil::disk_size;
 use crate::held::{Hold, Outcome, Recovery, Store, Target, execute_checked, unmoved};
@@ -82,6 +86,10 @@ pub struct Found {
 pub struct Skipped {
     pub path: PathBuf,
     pub reason: String,
+    /// The service, when the reason is that it keeps the folder in sync.
+    /// Such a folder was not looked in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synced_by: Option<String>,
 }
 
 impl Found {
@@ -122,6 +130,7 @@ pub fn plan(env: &Env, options: &Options, now: SystemTime) -> Plan {
         unreadable: Vec::new(),
     };
 
+    let cloud = Cloud::detect(env);
     for folder in folders(env) {
         // A missing folder is nothing to report. One that is a link leads
         // somewhere this command has no business, so it is not followed.
@@ -133,6 +142,19 @@ pub fn plan(env: &Env, options: &Options, now: SystemTime) -> Plan {
             plan.skipped.push(Skipped {
                 path: folder,
                 reason: "is not a real folder, so it was not looked in".into(),
+                synced_by: None,
+            });
+            continue;
+        }
+        // Not even listed: a file taken from a synced folder is removed
+        // from the person's other devices too, and listing can make the
+        // service fetch what is not on this disk.
+        if let Some(synced) = cloud.covering(&folder) {
+            log::debug!("installers: {} is {}", folder.display(), synced.reason());
+            plan.skipped.push(Skipped {
+                path: folder,
+                reason: format!("is {}, so it was not looked in", synced.reason()),
+                synced_by: Some(synced.service),
             });
             continue;
         }
@@ -189,6 +211,7 @@ fn consider(
         plan.skipped.push(Skipped {
             path,
             reason: reason.to_string(),
+            synced_by: None,
         });
         return;
     }
@@ -253,7 +276,8 @@ fn refusal(kind: &Kind, path: &Path) -> Option<&'static str> {
 
 /// Moves `targets` into a new run in `store` and holds all of them for
 /// undo. Every file is checked again first: it must still be where an
-/// installer can be, still prove its kind, and not be on the keep list.
+/// installer can be, not be in a folder a cloud service keeps in sync, still
+/// prove its kind, and not be on the keep list.
 ///
 /// There is no hold policy to choose. What a target says about its own
 /// recovery cost is not trusted to free anything at once.
@@ -261,6 +285,11 @@ pub fn execute(targets: &[Target], env: &Env, store: &Store, now: SystemTime) ->
     execute_checked(targets, store, Hold::Everything, now, &|path| {
         unmoved(path)?;
         location(env, path)?;
+        // Before the file is opened to prove its kind: in a synced folder
+        // that read could start a download.
+        if let Some(synced) = cloud::synced(env, path) {
+            return Err(format!("in a folder {}", synced.reason()));
+        }
         let kind = path
             .file_name()
             .and_then(|name| Kind::named(&name.to_string_lossy()))
@@ -776,6 +805,74 @@ mod tests {
             fs::read(&replaced).unwrap(),
             b"my own notes, saved over the old file"
         );
+    }
+
+    /// Marks `folder` as held by iCloud Drive, the way the system does.
+    fn icloud_holds(home: &Home, folder: &str) {
+        let marker = format!("Library/Mobile Documents/com~apple~CloudDocs/{folder}");
+        fs::create_dir_all(crate::env::below(&home.path, &marker)).unwrap();
+    }
+
+    #[test]
+    fn a_synced_desktop_is_not_looked_in_and_nothing_is_taken_from_it() {
+        let home = Home::new();
+        let on_desktop = home.installer("Desktop/tool.pkg", "mac-package");
+        let downloaded = home.installer("Downloads/Editor.dmg", "disk-image");
+        // Planned while the Desktop was an ordinary folder.
+        let before = home.everything();
+        assert_eq!(before.item_count, 2);
+        assert!(before.skipped.is_empty());
+
+        // Documents alone being synced changes nothing here.
+        icloud_holds(&home, "Documents");
+        assert_eq!(home.everything().item_count, 2);
+
+        icloud_holds(&home, "Desktop");
+        let plan = home.everything();
+        assert_eq!(found(&home, &plan), ["Downloads/Editor.dmg"]);
+        assert_eq!(plan.folders, [home.path.join("Downloads")]);
+        assert_eq!(
+            skipped(&home, &plan),
+            [(
+                "Desktop".to_string(),
+                "is kept in sync by iCloud Drive, so it was not looked in".to_string()
+            )]
+        );
+        assert_eq!(plan.skipped[0].synced_by.as_deref(), Some("iCloud Drive"));
+        assert!(plan.unreadable.is_empty());
+
+        // The earlier plan, carried out now, leaves the Desktop file alone.
+        let mut targets = before.selected_targets();
+        targets.sort_by(|a, b| a.path.cmp(&b.path));
+        let outcome = execute(&targets, &home.env(), &home.store(), SystemTime::now()).unwrap();
+        assert_eq!(outcome.moved_count, 1);
+        assert_eq!(outcome.failed.len(), 1);
+        assert_eq!(outcome.failed[0].path, on_desktop);
+        assert_eq!(
+            outcome.failed[0].reason,
+            "in a folder kept in sync by iCloud Drive"
+        );
+        assert!(on_desktop.exists() && !downloaded.exists());
+    }
+
+    #[test]
+    fn onedrive_holding_a_folder_is_respected_too() {
+        let home = Home::new();
+        let file = home.installer("Downloads/Editor.dmg", "disk-image");
+        // As when OneDrive has been pointed at an existing folder.
+        let env = home.env().with_var("ONEDRIVE", home.path.join("Downloads"));
+        let plan = plan(&env, &Options { min_age_days: 0 }, SystemTime::now());
+        assert!(plan.found.is_empty() && plan.folders.is_empty());
+        assert_eq!(plan.skipped[0].synced_by.as_deref(), Some("OneDrive"));
+
+        let targets = home.everything().selected_targets();
+        let outcome = execute(&targets, &env, &home.store(), SystemTime::now()).unwrap();
+        assert_eq!(outcome.moved_count, 0);
+        assert_eq!(
+            outcome.failed[0].reason,
+            "in a folder kept in sync by OneDrive"
+        );
+        assert!(file.exists());
     }
 
     #[test]

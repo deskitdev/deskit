@@ -528,13 +528,16 @@ impl WorkDir {
                 "dkit-update-{}-{nanos}-{attempt}",
                 std::process::id()
             ));
-            let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
-            {
+            let builder = {
                 // Only this user may put files where a program will be run from.
                 use std::os::unix::fs::DirBuilderExt;
+                let mut builder = fs::DirBuilder::new();
                 builder.mode(0o700);
-            }
+                builder
+            };
+            #[cfg(not(unix))]
+            let builder = fs::DirBuilder::new();
             // Creating fails if anything is already there, a link included,
             // so the folder is always a new one of our own.
             match builder.create(&path) {

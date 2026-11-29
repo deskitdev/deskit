@@ -7,6 +7,7 @@
 
 pub mod analyze;
 pub mod clean;
+pub mod cloud;
 pub mod doctor;
 pub mod env;
 pub mod error;

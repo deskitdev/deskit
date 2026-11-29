@@ -2,40 +2,92 @@
 
 use std::fmt::Write;
 
-use deskit_core::analyze::Report;
+use deskit_core::analyze::{Command, Covered, Report};
 use deskit_core::format;
 
-use super::{Style, fraction, plural};
+use super::{Style, columns, fraction, plural, squeeze, squeeze_start, wrap};
 
 const BAR: usize = 16;
+/// Columns before an entry's name: indent, size, bar and share.
+const LEAD: usize = 2 + 9 + 2 + BAR + 2 + 6 + 2;
+
+/// The short mark beside a covered entry: `clean: app-caches`.
+pub fn mark(covered: &Covered) -> String {
+    let command = match covered.command {
+        Command::Clean => "clean",
+        Command::Purge => "purge",
+    };
+    let off = if covered.on_by_default { "" } else { ", off" };
+    format!("{command}: {}{off}", covered.id)
+}
+
+/// What a mark means for this entry and how to find out more. It never
+/// says the entry would be removed: only the command's preview knows.
+pub fn hint(covered: &Covered) -> String {
+    let id = &covered.id;
+    match (covered.command, covered.on_by_default) {
+        (Command::Clean, true) => format!(
+            "`dkit clean` covers this (rule {id}). `dkit clean --dry-run` shows whether it \
+             would be removed now."
+        ),
+        (Command::Clean, false) => format!(
+            "`dkit clean` covers this only when asked: rule {id} is off by default. \
+             `dkit clean --include {id} --dry-run` shows what it would remove."
+        ),
+        (Command::Purge, _) => format!(
+            "`dkit purge` covers this ({id}). `dkit purge <folder> --dry-run` on the folder \
+             that holds the project shows whether it would be removed now."
+        ),
+    }
+}
 
 /// `limit` caps how many entries are listed; the totals always cover everything.
 pub fn render(r: &Report, limit: usize, style: Style) -> String {
     let mut out = String::new();
     let o = &mut out;
 
+    let total = format::bytes(r.total_bytes);
+    let counts = format!(
+        " · {} · {}",
+        plural(r.file_count, "file", "files"),
+        plural(r.dir_count, "folder", "folders")
+    );
+    // A long path gives way from its start, so the line stays in the width
+    // and the folder's own name stays readable.
+    let room = style
+        .width
+        .saturating_sub(4 + columns(&total) + columns(&counts));
     let _ = writeln!(
         o,
         "\n  {}  {}{}\n",
-        style.title(&r.root.display().to_string()),
-        style.bold(&format::bytes(r.total_bytes)),
-        style.dim(&format!(
-            " · {} · {}",
-            plural(r.file_count, "file", "files"),
-            plural(r.dir_count, "folder", "folders")
-        ))
+        style.title(&squeeze_start(&r.root.display().to_string(), room)),
+        style.bold(&total),
+        style.dim(&counts)
     );
 
+    let (mut clean, mut purge, mut off) = (false, false, false);
     for e in r.entries.iter().take(limit) {
         let share = fraction(e.bytes, r.total_bytes);
+        let mut name = format!("{}{}", e.name, if e.is_dir { "/" } else { "" });
+        let mut note = String::new();
+        if let Some(covered) = &e.covered_by {
+            match covered.command {
+                Command::Clean => clean = true,
+                Command::Purge => purge = true,
+            }
+            off |= !covered.on_by_default;
+            note = format!("  {}", mark(covered));
+            // The name gives way so the mark stays whole and in the width.
+            let room = style.width.saturating_sub(LEAD + columns(&note));
+            name = squeeze(&name, room.max(8));
+        }
         let _ = writeln!(
             o,
-            "  {:>9}  {}  {}  {}{}",
+            "  {:>9}  {}  {}  {name}{}",
             format::bytes(e.bytes),
             style.share_bar(share, BAR, |s| style.title(s)),
             style.dim(&format!("{:>5.1}%", share * 100.0)),
-            e.name,
-            if e.is_dir { "/" } else { "" }
+            style.dim(&note)
         );
     }
     if r.entries.len() > limit {
@@ -63,6 +115,34 @@ pub fn render(r: &Report, limit: usize, style: Style) -> String {
                 Err(_) => f.path.display().to_string(),
             };
             let _ = writeln!(o, "  {:>9}  {shown}", format::bytes(f.bytes));
+        }
+    }
+
+    if clean || purge {
+        let mut text = String::from(
+            "Marked entries are ones a cleanup command covers. That does not mean they would \
+             be removed now:",
+        );
+        let previews: Vec<&str> = [
+            clean.then_some("`dkit clean --dry-run`"),
+            purge.then_some("`dkit purge <folder> --dry-run`"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        text.push_str(&format!(
+            " {} {} that.",
+            previews.join(" and "),
+            if previews.len() == 1 { "shows" } else { "show" }
+        ));
+        if off {
+            text.push_str(
+                " A rule marked off only runs when named: `dkit clean --include <rule>`.",
+            );
+        }
+        let _ = writeln!(o);
+        for line in wrap(&text, style.width.saturating_sub(4)) {
+            let _ = writeln!(o, "  {}", style.dim(&line));
         }
     }
 
@@ -109,6 +189,97 @@ mod tests {
         assert!(!text.contains('\x1b'));
 
         assert!(render(&report, 10, Style::plain()).contains("small/"));
+    }
+
+    fn covered(command: Command, id: &str, on: bool) -> Covered {
+        Covered {
+            command,
+            id: id.into(),
+            name: "A name".into(),
+            on_by_default: on,
+        }
+    }
+
+    #[test]
+    fn covered_entries_are_marked_and_the_report_says_what_a_mark_means() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "a-very-long-folder-name-".repeat(6);
+        for name in ["node_modules", "cache", "src", long.as_str()] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+            fs::write(dir.path().join(name).join("f.bin"), vec![1u8; 5_000]).unwrap();
+        }
+        let mut report = scan(dir.path(), &Options { top_files: 0 }).unwrap();
+        let plain = render(&report, 10, Style::plain());
+        assert!(
+            !plain.contains("Marked") && !plain.contains("clean"),
+            "{plain}"
+        );
+
+        let mark_on = |report: &mut Report, name: &str, covered: Covered| {
+            let entry = report.entries.iter_mut().find(|e| e.name == name).unwrap();
+            entry.covered_by = Some(covered);
+        };
+        mark_on(
+            &mut report,
+            "node_modules",
+            covered(Command::Purge, "node-modules", true),
+        );
+        let text = render(&report, 10, Style::plain());
+        assert!(
+            text.contains("node_modules/  purge: node-modules\n"),
+            "{text}"
+        );
+        assert!(text.contains("src/\n"));
+        // The explanation wraps, so it is read here without its line breaks.
+        let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let said = flat(&text);
+        assert!(said.contains("That does not mean they would be removed now"));
+        assert!(said.contains("`dkit purge <folder> --dry-run` shows that."));
+        assert!(!text.contains("dkit clean"), "{text}");
+
+        mark_on(
+            &mut report,
+            "cache",
+            covered(Command::Clean, "app-caches", true),
+        );
+        mark_on(
+            &mut report,
+            &long,
+            covered(Command::Clean, "model-downloads", false),
+        );
+        let text = render(&report, 10, Style::plain());
+        assert!(text.contains("cache/  clean: app-caches\n"), "{text}");
+        assert!(text.contains("…") && text.contains("  clean: model-downloads, off\n"));
+        let said = flat(&text);
+        assert!(said.contains("`dkit clean --dry-run` and `dkit purge <folder> --dry-run` show"));
+        assert!(said.contains("`dkit clean --include <rule>`"));
+        assert!(text.lines().all(|l| columns(l) <= 80), "{text}");
+        assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
+
+        // A mark on an entry the limit leaves out brings no explanation.
+        let cut = render(&report, 0, Style::plain());
+        assert!(!cut.contains("Marked"), "{cut}");
+    }
+
+    #[test]
+    fn a_hint_points_at_the_preview_and_never_promises_removal() {
+        let on = hint(&covered(Command::Clean, "app-caches", true));
+        assert!(on.contains("rule app-caches") && on.contains("`dkit clean --dry-run`"));
+        let off = hint(&covered(Command::Clean, "model-downloads", false));
+        assert!(off.contains("off by default"));
+        assert!(off.contains("`dkit clean --include model-downloads --dry-run`"));
+        let purge = hint(&covered(Command::Purge, "node-modules", true));
+        assert!(purge.contains("`dkit purge <folder> --dry-run`"));
+        for text in [on, off, purge] {
+            assert!(
+                !text.contains("will be") && !text.contains("safe to"),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            mark(&covered(Command::Purge, "rust-target", true)),
+            "purge: rust-target"
+        );
     }
 
     #[test]

@@ -30,11 +30,11 @@ This program moves and deletes files on real machines. These rules are not negot
 
 3. **Tests never touch the real system.** Filesystem tests use `tempfile` and a hand-built `Env`. End-to-end tests run the binary with `HOME` set to a temp folder. No test may resolve a rule against the actual home folder.
 
-4. **Purge has its own limits, in [`purge/`](crates/core/src/purge), and they are held to the same standard as the guard.** Purge works under Documents and Desktop, where clean may never go, so it only takes a folder with a known name that still has proof a tool made it. Never add a kind that a name alone can match, and test the near misses.
+4. **Purge has its own limits, in [`purge/`](crates/core/src/purge), and they are held to the same standard as the guard.** Purge works under Documents and Desktop, where clean may never go, so it only takes a folder with a known name that still has proof a tool made it. Never add a kind that a name alone can match, and test the near misses. Purge never enters, measures or takes from a folder a cloud service keeps in sync ([`cloud.rs`](crates/core/src/cloud.rs)): moving something out of one deletes it on the person's other devices. That check has no override and must not gain one without the owner deciding it.
 
-5. **Uninstall has its own limits too, in [`uninstall/`](crates/core/src/uninstall).** It reaches app bundles and the Library folders clean is barred from, so it takes only a bundle from an applications folder and entries whose name carries that app's bundle identifier. A display name is never enough to remove something. Never run it against the machine's real apps: set `DESKIT_APPLICATIONS_DIR` to a folder of fake bundles, alongside a fake `HOME`.
+5. **Uninstall has its own limits too, in [`uninstall/`](crates/core/src/uninstall).** It reaches app bundles and the Library folders clean is barred from, so it takes only a bundle from an applications folder and entries whose name carries that app's bundle identifier. A display name is never enough to remove something. Several apps in one run are each planned and checked alone ([`plan_several`](crates/core/src/uninstall/mod.rs)), with every other app still counted as installed: removing two together must never let either take more than it could by itself. Never run it against the machine's real apps: set `DESKIT_APPLICATIONS_DIR` to a folder of fake bundles, alongside a fake `HOME`.
 
-6. **Installers has its own limits too, in [`installers/`](crates/core/src/installers).** It works in Downloads and Desktop, where clean may never go, so it takes only an ordinary file at the top of one of those two folders whose name ends like a known kind of installer and whose content proves it is one. Never add a kind that a name alone can match, or one whose content cannot be told from something a person keeps (`.exe`, `.zip`, `.iso`). Check each signature against a real file of that type, and test the near misses. Installers are always held: it has no way to free one at once, and must not gain one.
+6. **Installers has its own limits too, in [`installers/`](crates/core/src/installers).** It works in Downloads and Desktop, where clean may never go, so it takes only an ordinary file at the top of one of those two folders whose name ends like a known kind of installer and whose content proves it is one. Never add a kind that a name alone can match, or one whose content cannot be told from something a person keeps (`.exe`, `.zip`, `.iso`). Check each signature against a real file of that type, and test the near misses. Installers are always held: it has no way to free one at once, and must not gain one. A Desktop or Downloads folder that a cloud service keeps in sync is not listed at all, for the same reason as in purge and by the same check.
 
 7. **The MCP server must not gain a way to make a removal final.** In [`mcp/tools.rs`](crates/cli/src/mcp/tools.rs): no release tool, no way to skip holding, no way to shorten the keep list, and removing only by a token from a preview. A test enforces the first three; keep it passing rather than editing it. The same test keeps out any tool that updates or removes Deskit itself, and nothing there may edit the saved purge folders.
 
@@ -48,6 +48,8 @@ This program moves and deletes files on real machines. These rules are not negot
 
 12. **Remove has its own limits, in [`remove/`](crates/core/src/remove).** It is the one command that deletes without holding first, because holding is what it deletes. It takes only entries it can name, directly inside Deskit's data folder, never through a link, and the program only when it stands on its own. A new file of Deskit's own is named by the code that writes it and added to `owned()` there, not spelled a second time.
 
+13. **A rule for recognising a synced folder, in [`cloud.rs`](crates/core/src/cloud.rs), rests on something seen or documented,** and says which next to it. When it cannot be decided whether a folder is synced, it counts as synced. Never list the contents of a real cloud folder, Documents, Desktop or Downloads to find out: build the case as a fake tree under a temp home.
+
 ## Layout
 
 ```
@@ -55,8 +57,11 @@ crates/core          deskit-core: all logic. No UI, no printing.
 ├── rules/*.toml     cleanup rules, one file per OS
 └── src/
     ├── env.rs       Env: home, known locations, the keep list as loaded
+    ├── cloud.rs     which folders a cloud service keeps in sync; purge and installers leave them
     ├── install.rs   how this copy of dkit got here: on its own, Homebrew, cargo, a build
-    ├── status.rs    system monitoring
+    ├── status.rs    system monitoring: snapshots, sampling, temperatures, disk activity
+    ├── status/
+    │   └── battery.rs   the battery, from pmset and ioreg (macOS) or /sys (Linux)
     ├── program.rs   runs one of the system's own tools, with a time limit
     ├── plist.rs     reads property lists through plutil
     ├── doctor/      a read-only report of things worth knowing
@@ -66,14 +71,15 @@ crates/core          deskit-core: all logic. No UI, no printing.
     │   └── system.rs    what tmutil and diskutil say (macOS)
     ├── analyze/     disk usage (read-only)
     │   ├── mod.rs       scan(): one report when the whole walk is done
-    │   └── live.rs      Live: a scan readable while it runs, for the explorer
+    │   ├── live.rs      Live: a scan readable while it runs, for the explorer
+    │   └── marks.rs     Marker: which entries a cleanup rule or purge kind covers
     ├── fsutil.rs    size measuring shared by analyze, clean and purge
     ├── held/        shared by every command that removes files
     │   ├── mod.rs       the checked move, hold policy, undo
     │   ├── store.rs     held runs, history, release
     │   └── keep.rs      the user's keep list file
     ├── clean/       caches and logs in known places
-    │   ├── mod.rs       plan(): what a clean would do
+    │   ├── mod.rs       plan(): what a clean would do; Coverage: whether a rule covers a path
     │   ├── rules.rs     rule format and parsing
     │   ├── pattern.rs   rule path patterns
     │   ├── guard.rs     what can never be cleaned
@@ -88,7 +94,7 @@ crates/core          deskit-core: all logic. No UI, no printing.
     │   ├── kinds.rs     the file kinds and the content each must show
     │   └── location.rs  where an installer file may be
     ├── uninstall/   an app with what it left behind (macOS)
-    │   └── mod.rs       list(), plan(), location(), execute()
+    │   └── mod.rs       list(), plan(), plan_several(), location(), execute()
     ├── update/      a newer dkit: the only code that uses the network
     │   ├── mod.rs       fetch(): download, checksum, unpack, try; replace(): the rename
     │   └── version.rs   which of two versions is the newer
@@ -120,6 +126,9 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 - **A command that removes files gets its own folder in core** with its own limits, and moves things only through `held::execute_checked`. It never deletes in place.
 - **Every result type derives `Serialize`**, and every command supports `--json`.
 - **Rendering is pure.** Text reports return a `String`; interactive screens draw from state. Both are tested without a terminal (`Style::plain()`, ratatui's `TestBackend`).
+- **A reading the system does not give is absent.** In `status`, an optional field is `None` or an empty list, never zero and never worked out from other figures. Report what the system states and pass no verdict on it.
+- **Anything that starts a system program is not done per sample.** The dashboard samples every second; such a reading is kept and refreshed at a slow pace, with the reason for the pace next to it.
+- **What analyze marks comes from the commands themselves.** `analyze::Marker` asks `clean::Coverage` and `purge::covering`, which are built from the planner's own patterns, guard, kinds and proof. Never give it a list of its own, and never word a mark as a promise that something would be removed.
 - **Environment and time are passed in.** Use `Env` instead of reading the home folder directly, and take `now: SystemTime` wherever age matters, so behaviour is testable.
 - **Anything that changes files needs a go-ahead** outside a terminal (`--yes`), supports a preview, and reports exactly what it left alone and why.
 - **Errors** use `thiserror` in core with messages a user can act on, and `anyhow` in the CLI.
@@ -143,6 +152,8 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 - **A folder's modified time is not the age of its contents.** `fsutil::measure` reports the newest file inside.
 - **Raw terminal captures split words**, because only changed cells are redrawn. Assert on `TestBackend` output instead.
 - **A pseudo-terminal from `script` starts at size 0×0.** Set one first: `script -q out sh -c "stty rows 30 cols 110; exec dkit status"`.
+- **Sensors answer when they have nothing to say.** On a Mac, switched-off temperature sensors report about -9199 °C, and every volume of one disk reports that disk's read and write counters. `status.rs` filters the first and counts the second once.
+- **A `mut`, import or variable needed on one system only breaks the others,** since CI builds Windows with warnings as errors. Prefer `cfg!(...)` in an `if`, which compiles every branch everywhere, to a `#[cfg(...)]` block.
 - **macOS**: `~/.Trash` cannot be read without Full Disk Access, and `/` and `/System/Volumes/Data` are the same disk.
 
 ## Before you finish

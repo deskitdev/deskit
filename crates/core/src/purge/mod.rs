@@ -6,6 +6,9 @@
 //! takes a folder with a known name that still has the files proving what it
 //! is, such as `node_modules` beside a `package.json`.
 //!
+//! A folder a cloud service keeps in sync is left out altogether, whatever
+//! is in it: see [`cloud`](crate::cloud).
+//!
 //! [`plan`] only reads. [`execute`] checks every folder again at the moment
 //! it is moved, then hands it to the same holding store a clean uses, so
 //! undo, history and release work the same way.
@@ -25,6 +28,7 @@ pub use self::kinds::{KINDS, Kind};
 use self::location::SYSTEM_TOP;
 pub(crate) use self::location::location;
 pub use self::saved::{SavedFolders, Unusable};
+use crate::cloud::{self, Cloud};
 use crate::env::{Env, below, real_path};
 use crate::fsutil::measure;
 use crate::held::{Hold, Outcome, Recovery, Store, Target, execute_checked, unmoved};
@@ -94,6 +98,10 @@ pub struct Found {
 pub struct Skipped {
     pub path: PathBuf,
     pub reason: String,
+    /// The service, when the reason is that it keeps the folder in sync.
+    /// Such a folder was not looked in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synced_by: Option<String>,
 }
 
 impl Found {
@@ -174,6 +182,7 @@ pub fn plan_with_progress(
     );
     // One starting folder may sit inside another.
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let cloud = Cloud::detect(env);
 
     for root in &real_roots {
         let mut pending = vec![(root.clone(), 0usize)];
@@ -198,6 +207,20 @@ pub fn plan_with_progress(
                 let name = name.to_string_lossy();
                 let path = entry.path();
 
+                // Before anything else: a synced folder is not entered, and
+                // nothing in it is examined or measured, since either can
+                // make its service fetch files that are not on this disk.
+                if let Some(synced) = cloud.covering(&path) {
+                    log::debug!("purge: {} is {}; left", path.display(), synced.reason());
+                    if seen.insert(path.clone()) {
+                        plan.skipped.push(Skipped {
+                            path,
+                            reason: format!("{}, so it was not looked in", synced.reason()),
+                            synced_by: Some(synced.service),
+                        });
+                    }
+                    continue;
+                }
                 if let Some(kind) = Kind::named(&name) {
                     // Never entered, whether or not it qualifies: what is
                     // inside a build folder belongs to that folder.
@@ -232,9 +255,26 @@ pub fn plan_with_progress(
     Ok(plan)
 }
 
+/// The kind of build folder `path` is, if a purge could take it: it has a
+/// kind's name, sits where a project's build folder may be, is not in a
+/// folder a cloud service keeps in sync, and still has that kind's proof.
+/// The same checks, by the same code, that [`plan`] and [`execute`] make.
+///
+/// It leaves out what only a plan can know: whether the project has been
+/// idle long enough, and the keep list. `path` must have its links resolved.
+pub(crate) fn covering(env: &Env, cloud: &Cloud, path: &Path) -> Option<&'static Kind> {
+    let kind = Kind::named(&path.file_name()?.to_string_lossy())?;
+    location(env, path).ok()?;
+    if cloud.covering(path).is_some() {
+        return None;
+    }
+    kind.matches(path).then_some(kind)
+}
+
 /// Where `path` really is, when it is a folder purge may search: one that
-/// exists, inside the home folder. Every starting folder passes through
-/// here, whether it was typed or saved earlier.
+/// exists, inside the home folder, and not kept in sync by a cloud service.
+/// Every starting folder passes through here, whether it was typed or saved
+/// earlier.
 pub(crate) fn root(env: &Env, path: &Path) -> Result<PathBuf> {
     let real = real_path(path).map_err(|_| Error::NotFound(path.to_path_buf()))?;
     if !real.is_dir() {
@@ -242,6 +282,12 @@ pub(crate) fn root(env: &Env, path: &Path) -> Result<PathBuf> {
     }
     if !real.starts_with(env.home()) {
         return Err(Error::OutsideHome(path.to_path_buf()));
+    }
+    if let Some(synced) = Cloud::detect(env).covering(&real) {
+        return Err(Error::CloudSynced {
+            path: path.to_path_buf(),
+            reason: synced.reason(),
+        });
     }
     Ok(real)
 }
@@ -261,6 +307,7 @@ fn consider(
         plan.skipped.push(Skipped {
             path,
             reason: reason.to_string(),
+            synced_by: None,
         });
         return;
     }
@@ -327,8 +374,8 @@ fn last_active(project: &Path, built: Option<SystemTime>) -> Option<SystemTime> 
 
 /// Moves `targets` into a new run in `store`, holding or freeing each as
 /// `hold` says. Every folder is checked again first: it must still be where
-/// a build folder can be, still be what its name says, and not be on the
-/// keep list.
+/// a build folder can be, not be in a folder a cloud service keeps in sync,
+/// still be what its name says, and not be on the keep list.
 pub fn execute(
     targets: &[Target],
     env: &Env,
@@ -339,6 +386,11 @@ pub fn execute(
     execute_checked(targets, store, hold, now, &|path| {
         unmoved(path)?;
         location(env, path)?;
+        // Asked again here, not carried over from the plan: the targets may
+        // come from anywhere, and syncing can be switched on in between.
+        if let Some(synced) = cloud::synced(env, path) {
+            return Err(format!("inside a folder {}", synced.reason()));
+        }
         let kind = path
             .file_name()
             .and_then(|name| Kind::named(&name.to_string_lossy()))
@@ -667,6 +719,276 @@ mod tests {
         };
         let plan = plan(&roots, &home.env(), &options, SystemTime::now()).unwrap();
         assert_eq!(plan.found.len(), 1);
+    }
+
+    /// Marks `folder` (Desktop or Documents) as held by iCloud Drive, the
+    /// way the system does.
+    fn icloud_holds(home: &Home, folder: &str) {
+        let marker = format!("Library/Mobile Documents/com~apple~CloudDocs/{folder}");
+        fs::create_dir_all(below(&home.path, &marker)).unwrap();
+    }
+
+    #[test]
+    fn synced_folders_are_not_entered_and_nothing_in_them_is_found() {
+        let home = Home::new();
+        home.node_project("code/web", 100);
+        home.node_project("Dropbox/site", 100);
+        home.node_project("OneDrive - Contoso/Documents/app", 100);
+        home.node_project("Documents/work/api", 100);
+        home.node_project("Desktop/tool", 100);
+        home.node_project(
+            "Library/CloudStorage/GoogleDrive-sam@example.com/My Drive/app",
+            100,
+        );
+        // Near misses: a name that only starts the same way, a folder
+        // beside a synced one, and the name deeper down.
+        home.node_project("Dropbox-notes/site", 100);
+        home.node_project("code/Dropbox/site", 100);
+        // iCloud holds Documents here, but not the Desktop.
+        icloud_holds(&home, "Documents");
+        let before = listing(&home);
+
+        let plan = home.everything();
+
+        assert_eq!(
+            paths(&home, &plan),
+            [
+                "Desktop/tool/node_modules",
+                "Dropbox-notes/site/node_modules",
+                "code/Dropbox/site/node_modules",
+                "code/web/node_modules",
+            ]
+        );
+        let skipped: Vec<(String, &str, Option<&str>)> = plan
+            .skipped
+            .iter()
+            .map(|s| {
+                (
+                    relative(&home, &s.path),
+                    s.reason.as_str(),
+                    s.synced_by.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                (
+                    "Documents".to_string(),
+                    "kept in sync by iCloud Drive, so it was not looked in",
+                    Some("iCloud Drive")
+                ),
+                (
+                    "Dropbox".to_string(),
+                    "kept in sync by Dropbox, so it was not looked in",
+                    Some("Dropbox")
+                ),
+                (
+                    "OneDrive - Contoso".to_string(),
+                    "kept in sync by OneDrive, so it was not looked in",
+                    Some("OneDrive")
+                ),
+            ]
+        );
+        assert_eq!(plan.item_count, 4);
+        assert_eq!(listing(&home), before);
+        // The same folder reached from two starting folders is said once.
+        home.node_project("code/OneDrive/x", 100);
+        let env = home
+            .env()
+            .with_var("ONEDRIVE", home.path.join("code/OneDrive"));
+        let roots = [home.path.join("code"), home.path.clone()];
+        let options = Options {
+            min_idle_days: 0,
+            ..Options::default()
+        };
+        let twice = super::plan(&roots, &env, &options, SystemTime::now()).unwrap();
+        assert_eq!(twice.skipped.len(), 4);
+    }
+
+    fn plan_from(home: &Home, roots: &[PathBuf]) -> Result<Plan> {
+        let options = Options {
+            min_idle_days: 0,
+            ..Options::default()
+        };
+        plan(roots, &home.env(), &options, SystemTime::now())
+    }
+
+    #[test]
+    fn a_starting_folder_inside_a_synced_folder_is_refused_with_the_reason() {
+        let home = Home::new();
+        home.node_project("Dropbox/site", 100);
+        home.node_project("Documents/work/api", 100);
+        home.node_project(
+            "Library/CloudStorage/GoogleDrive-sam@example.com/My Drive/app",
+            100,
+        );
+        home.node_project("code/web", 100);
+        icloud_holds(&home, "Documents");
+
+        for (root, service) in [
+            ("Dropbox", "Dropbox"),
+            ("Dropbox/site", "Dropbox"),
+            ("Documents", "iCloud Drive"),
+            ("Documents/work", "iCloud Drive"),
+            (
+                "Library/CloudStorage/GoogleDrive-sam@example.com/My Drive",
+                "GoogleDrive",
+            ),
+        ] {
+            let error = plan_from(&home, &[home.path.join(root)]).unwrap_err();
+            assert!(
+                matches!(error, Error::CloudSynced { .. }),
+                "{root}: {error}"
+            );
+            let text = error.to_string();
+            assert!(
+                text.contains(&format!(
+                    "is kept in sync by {service}, so purge leaves it alone"
+                )) && text.contains("your other devices"),
+                "{text}"
+            );
+        }
+        // One such folder among several stops the whole search, so that a
+        // mistake is seen and not half carried out.
+        let mixed = [home.path.join("code"), home.path.join("Dropbox")];
+        assert!(plan_from(&home, &mixed).is_err());
+        assert_eq!(
+            plan_from(&home, &[home.path.join("code")])
+                .unwrap()
+                .found
+                .len(),
+            1
+        );
+
+        // It cannot be saved as a place to look either, and one saved
+        // before it was synced is set aside with the same reason.
+        let env = home.env();
+        let mut saved = SavedFolders::load(&env).unwrap();
+        assert!(matches!(
+            saved.add(Path::new("Dropbox/site"), &home.path, &env),
+            Err(Error::CloudSynced { .. })
+        ));
+        saved
+            .add(Path::new("Desktop"), &home.path, &env)
+            .unwrap_err();
+        fs::create_dir_all(home.path.join("Desktop/tool")).unwrap();
+        saved.add(Path::new("Desktop"), &home.path, &env).unwrap();
+        icloud_holds(&home, "Desktop");
+        let (usable, unusable) = saved.usable(&env);
+        assert!(usable.is_empty());
+        assert!(unusable[0].reason.contains("kept in sync by iCloud Drive"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_a_synced_folder_gives_no_way_in() {
+        use std::os::unix::fs::symlink;
+
+        let home = Home::new();
+        let synced = home.node_project("Dropbox/site", 100);
+        home.node_project("code/web", 100);
+        symlink(home.path.join("Dropbox/site"), home.path.join("code/site")).unwrap();
+        symlink(home.path.join("Dropbox"), home.path.join("box")).unwrap();
+
+        // Named as a starting folder, the link is judged by where it leads.
+        for root in ["code/site", "box", "box/site"] {
+            let error = plan_from(&home, &[home.path.join(root)]).unwrap_err();
+            assert!(
+                matches!(error, Error::CloudSynced { .. }),
+                "{root}: {error}"
+            );
+        }
+        // Met during a search, it is not followed.
+        let plan = plan_from(&home, &[home.path.join("code")]).unwrap();
+        assert_eq!(paths(&home, &plan), ["code/web/node_modules"]);
+
+        // And a target written through the link is refused when moving.
+        let forged = Target {
+            rule_id: "node-modules".into(),
+            path: home.path.join("code/site/node_modules"),
+            bytes: 1,
+            is_dir: true,
+            recovery: Recovery::Download,
+        };
+        let outcome = execute(
+            &[forged],
+            &home.env(),
+            &home.store(),
+            Hold::Nothing,
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert_eq!(outcome.moved_count, 0);
+        assert!(synced.join("pkg/index.js").exists());
+    }
+
+    #[test]
+    fn execute_refuses_a_target_in_a_synced_folder_whoever_hands_it_over() {
+        let home = Home::new();
+        let dropbox = home.node_project("Dropbox/site", 100);
+        let provider = home.node_project(
+            "Library/CloudStorage/GoogleDrive-sam@example.com/My Drive/app",
+            100,
+        );
+        let documents = home.node_project("Documents/work/api", 100);
+        let beside = home.node_project("Dropbox-notes/site", 100);
+        // Planned while Documents was an ordinary folder.
+        let mut targets = home.everything().selected_targets();
+        targets.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            targets.iter().map(|t| &t.path).collect::<Vec<_>>(),
+            [&documents, &beside]
+        );
+        let forged = |path: &Path| Target {
+            rule_id: "node-modules".into(),
+            path: path.to_path_buf(),
+            bytes: 1,
+            is_dir: true,
+            recovery: Recovery::Automatic,
+        };
+        targets.push(forged(&dropbox));
+        targets.push(forged(&provider));
+        // Since the preview, iCloud was told to hold Documents.
+        icloud_holds(&home, "Documents");
+
+        let outcome = execute(
+            &targets,
+            &home.env(),
+            &home.store(),
+            Hold::Nothing,
+            SystemTime::now(),
+        )
+        .unwrap();
+
+        let failed: Vec<(String, &str)> = outcome
+            .failed
+            .iter()
+            .map(|f| (relative(&home, &f.path), f.reason.as_str()))
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                (
+                    "Documents/work/api/node_modules".to_string(),
+                    "inside a folder kept in sync by iCloud Drive"
+                ),
+                (
+                    "Dropbox/site/node_modules".to_string(),
+                    "inside a folder kept in sync by Dropbox"
+                ),
+                (
+                    "Library/CloudStorage/GoogleDrive-sam@example.com/My Drive/app/node_modules"
+                        .to_string(),
+                    "inside a system folder"
+                ),
+            ]
+        );
+        assert_eq!(outcome.moved_count, 1);
+        assert!(!beside.exists());
+        for kept in [&dropbox, &provider, &documents] {
+            assert!(kept.join("pkg/index.js").exists(), "{}", kept.display());
+        }
     }
 
     #[cfg(unix)]

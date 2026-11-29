@@ -27,7 +27,7 @@ You can give several paths at once, and paths relative to the folder you are in.
 - **Naming a folder still wins.** `dkit purge ~/other` looks only in `~/other`; the saved folders are used only when no folder is named.
 - **Purge says when it used them.** The preview and the result say `Looked in your saved folders:` and the list, at the top. With `--json`, `looked_in` is `saved`, `named` or `here`, and `roots` lists the folders.
 - **A saved folder gives purge nothing extra.** It is only a place to start looking. What may be taken is decided exactly as when you type the folder: the same [limits](#what-purge-never-does), the same proof for every kind, and your [keep list](keep.md) still wins.
-- **Only a folder purge could search can be saved**: one that exists, inside your home folder. A path through a symbolic link is saved as the folder it leads to.
+- **Only a folder purge could search can be saved**: one that exists, inside your home folder, and not [kept in sync by a cloud service](#folders-a-cloud-service-keeps-in-sync). A path through a symbolic link is saved as the folder it leads to.
 - **A saved folder that has gone is skipped, not fatal.** The others are still searched and the missing one is reported as `Not searched`. If none of them can be searched, purge stops and says so; it does not fall back to the folder you happen to be in.
 - **Changing the list needs no confirmation**: it removes nothing.
 
@@ -90,11 +90,37 @@ See [Undo, history and release](undo.md) for the details.
 
 A folder on another disk than your home folder cannot be moved aside yet. It is reported and left where it is.
 
+## Folders a cloud service keeps in sync
+
+Purge leaves a synced folder alone, whatever is in it. Two things make such a folder different from the rest of your disk:
+
+- **Moving something out of it is copied to your other devices as a deletion.** Holding the folder here for undo does nothing about the copy on your laptop.
+- **Files in it may be placeholders** whose content is not on this disk. Even measuring them can make the service download them.
+
+So a synced folder is **not entered, not measured and nothing in it is taken**. The preview lists it under "Synced folders, left alone" with the service's name; with `--json` it is in `skipped` with a `synced_by` field. Naming one as the folder to look in, or saving it, is refused with a message saying why. There is no option to override this.
+
+What counts as synced:
+
+| Folder | Service | How it is recognised |
+|---|---|---|
+| `~/Library/Mobile Documents` | iCloud Drive | macOS keeps iCloud Drive there |
+| `~/Desktop`, `~/Documents` | iCloud Drive | only while "Desktop & Documents Folders" is on: iCloud Drive's own folder then has an entry of that name |
+| `~/Library/CloudStorage/<Service>-<account>` | the service named | macOS puts every sync client built on its File Provider system there |
+| `~/Dropbox`, `~/Dropbox (…)` | Dropbox | the client's default folder name |
+| `~/OneDrive`, `~/OneDrive - …` | OneDrive | the client's default folder name |
+| wherever `OneDrive`, `OneDriveConsumer` or `OneDriveCommercial` point | OneDrive | variables OneDrive sets on Windows; a Desktop or Documents it backs up is inside one of these |
+| `~/Google Drive`, `~/iCloudDrive`, `~/Nextcloud`, `~/ownCloud` | the service named | the client's default folder name |
+
+Symbolic links are resolved first, so a link in your code folder that leads into a synced folder is judged by where it leads. A folder that merely has a similar name, such as `~/Dropbox-notes`, is an ordinary folder.
+
+If a sync client was told to keep its folder somewhere else, under another name, purge cannot tell. Add that folder to your [keep list](keep.md).
+
 ## What purge never does
 
 These limits are built into the program:
 
 - **Only inside your home folder**, and never a folder directly in it: a build folder has to be inside a project folder.
+- **Never inside a folder a cloud service keeps in sync.** See [above](#folders-a-cloud-service-keeps-in-sync). Checked again at the moment each folder is moved, so a preview made before syncing was switched on takes nothing from it.
 - **Never inside hidden folders** (names starting with a dot), `Library`, `Applications` or `AppData`. Editors and apps keep their own `node_modules` there.
 - **Never inside another build folder.** Packages inside `node_modules` have `node_modules` of their own; those are part of the outer folder.
 - **Symbolic links are never followed or removed.**
@@ -107,4 +133,6 @@ These limits are built into the program:
 - Only `.venv` is recognised as a Python environment, not other names.
 - A folder checked into git is not detected as such. A `vendor` folder you commit on purpose looks the same as any other; untick it or add it to the keep list.
 - The search goes 8 folder levels deep.
+- Synced folders are recognised by where they are. A sync client set up to use a folder of another name, in another place, is not recognised, and neither are pCloud, MEGA, Box on Windows or Syncthing folders. Only the macOS cases have been seen on a real machine, and of those the iCloud "Desktop & Documents" case only with the setting off.
+- The interactive review does not list the synced folders that were left alone; the `--dry-run` report does.
 - An assistant using [`dkit mcp`](../mcp.md) can read your saved folders to know where to look, but cannot change them.

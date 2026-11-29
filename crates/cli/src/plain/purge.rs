@@ -11,8 +11,8 @@ use deskit_core::status::Disk;
 
 use super::clean::recovery;
 use super::{
-    ROW_BAR, Style, dir_mark, fraction, idle_text, more_line, plural, size_row, squeeze, tilde,
-    wrap,
+    ROW_BAR, Style, dir_mark, fraction, idle_text, more_line, plural, size_row, squeeze,
+    synced_section, tilde, wrap,
 };
 
 pub struct Context<'a> {
@@ -225,13 +225,24 @@ pub fn render(plan: &Plan, ctx: &Context, style: Style) -> String {
         let _ = writeln!(o);
     }
 
-    if !plan.skipped.is_empty() {
+    let synced = plan
+        .skipped
+        .iter()
+        .filter_map(|s| Some((s.path.as_path(), s.synced_by.as_deref()?)));
+    synced_section(o, synced, ctx.home, style);
+
+    let others = plan
+        .skipped
+        .iter()
+        .filter(|s| s.synced_by.is_none())
+        .count();
+    if others > 0 {
         let _ = writeln!(
             o,
             "  {}\n",
             style.dim(&format!(
                 "{} left alone (kept or out of reach) · --json lists them",
-                plural(plan.skipped.len() as u64, "folder", "folders")
+                plural(others as u64, "folder", "folders")
             ))
         );
     }
@@ -420,6 +431,7 @@ mod tests {
             skipped: vec![Skipped {
                 path: PathBuf::from("/home/sam/code/kept/node_modules"),
                 reason: "on your keep list".into(),
+                synced_by: None,
             }],
             unreadable: vec![PathBuf::from("/home/sam/code/locked")],
         }
@@ -464,6 +476,36 @@ mod tests {
         assert!(!text.contains('\x1b'));
         assert!(text.lines().all(|l| columns(l) <= 80), "{text}");
         assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
+    }
+
+    #[test]
+    fn synced_folders_are_named_with_their_service_and_the_reason() {
+        let mut plan = sample();
+        let long = "deep/".repeat(30);
+        for (path, service) in [
+            ("/home/sam/Documents".to_string(), "iCloud Drive"),
+            (format!("/home/sam/{long}Dropbox (Personal)"), "Dropbox"),
+        ] {
+            plan.skipped.push(Skipped {
+                path: PathBuf::from(path),
+                reason: format!("kept in sync by {service}, so it was not looked in"),
+                synced_by: Some(service.into()),
+            });
+        }
+        let text = render(&plan, &ctx(false), Style::plain());
+        assert!(
+            text.contains("Synced folders, left alone\n  ~/Documents  iCloud Drive\n"),
+            "{text}"
+        );
+        assert!(text.contains("  Dropbox\n") && text.contains("devices too."));
+        // The other kind of left-alone folder is still only counted.
+        assert!(text.contains("1 folder left alone (kept or out of reach)"));
+        assert!(text.lines().all(|l| columns(l) <= 80), "{text}");
+
+        plan.skipped.remove(0);
+        let text = render(&plan, &ctx(false), Style::plain());
+        assert!(text.contains("Synced folders, left alone") && !text.contains("out of reach"));
+        assert!(!render(&sample(), &ctx(false), Style::plain()).contains("Synced"));
     }
 
     #[test]
@@ -522,6 +564,7 @@ mod tests {
             available_bytes: 100 * GB,
             used_bytes: 800 * GB,
             removable: false,
+            io: None,
         };
         let mut plan = sample();
         // Make the part that rebuilds itself big enough to show.

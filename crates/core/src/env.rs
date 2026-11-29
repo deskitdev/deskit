@@ -111,6 +111,11 @@ impl Env {
         if cfg!(windows) {
             add("LOCALAPPDATA", from_env("LOCALAPPDATA"));
             add("APPDATA", from_env("APPDATA"));
+            // Where OneDrive says its folders are, so that nothing is taken
+            // from them.
+            for name in crate::cloud::ONEDRIVE_VARS {
+                add(name, from_env(name));
+            }
         } else {
             add("TMPDIR", from_env("TMPDIR"));
             if cfg!(target_os = "macos") {

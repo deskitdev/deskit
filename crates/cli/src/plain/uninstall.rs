@@ -5,7 +5,7 @@ use std::path::Path;
 
 use deskit_core::format;
 use deskit_core::held::{HOLD_PERIOD, Hold};
-use deskit_core::uninstall::{App, Item, Match, Plan};
+use deskit_core::uninstall::{App, Item, Match, Plan, Several};
 
 use super::{Style, columns, dir_mark, plural, squeeze, squeeze_start, tilde};
 
@@ -80,7 +80,57 @@ pub fn render_apps(apps: &[App], style: Style) -> String {
 
 pub fn render(plan: &Plan, home: &Path, style: Style) -> String {
     let mut out = String::new();
+    heading(&mut out, style);
+    app_section(&mut out, plan, home, style);
+    if plan.app.blocked.is_none() {
+        let what = "The app, its settings and its data";
+        held_note(&mut out, std::slice::from_ref(plan), what, style);
+    }
+    out
+}
+
+/// The preview for several apps: each as it is shown alone, then what they
+/// come to together.
+pub fn render_several(several: &Several, home: &Path, style: Style) -> String {
+    let mut out = String::new();
     let o = &mut out;
+    heading(o, style);
+    for plan in &several.apps {
+        app_section(o, plan, home, style);
+    }
+    let blocked = several.blocked();
+    let room = style.width.saturating_sub(4);
+    if blocked.is_empty() {
+        let _ = writeln!(
+            o,
+            "  {}{}\n",
+            style.bold(&format!(
+                "Together: {} can be freed",
+                format::bytes(several.total_bytes)
+            )),
+            style.dim(&format!(
+                " · {} in {}",
+                plural(several.item_count, "item", "items"),
+                plural(several.apps.len() as u64, "app", "apps")
+            ))
+        );
+        held_note(o, &several.apps, "The apps, their settings and data", style);
+    } else {
+        let names: Vec<&str> = blocked.iter().map(|(app, _)| app.name.as_str()).collect();
+        let text = format!(
+            "Nothing would be removed: {} cannot be, and a run with several apps removes all \
+             of them or none. Leave {} out to remove the rest.",
+            names.join(" and "),
+            if names.len() == 1 { "it" } else { "them" }
+        );
+        for line in super::clean::wrap(&text, room) {
+            let _ = writeln!(o, "  {}", style.warn(&line));
+        }
+    }
+    out
+}
+
+fn heading(o: &mut String, style: Style) {
     let (title, note) = ("Uninstall preview", "nothing has been removed");
     let _ = writeln!(
         o,
@@ -89,7 +139,35 @@ pub fn render(plan: &Plan, home: &Path, style: Style) -> String {
         style.gap(title, note),
         style.dim(note)
     );
+}
 
+/// What would be held and what freed, for the apps that can be removed.
+/// `what` names them: `The app, its settings and its data`.
+fn held_note(o: &mut String, plans: &[Plan], what: &str, style: Style) {
+    let held: u64 = plans
+        .iter()
+        .flat_map(|plan| &plan.items)
+        .filter(|item| item.selected && Hold::Costly.holds(item.recovery))
+        .map(|item| item.bytes)
+        .sum();
+    let days = HOLD_PERIOD.as_secs() / 86_400;
+    let text = format!(
+        "{what} ({}) would be held {days} days for undo.",
+        format::bytes(held)
+    );
+    for line in super::clean::wrap(&text, style.width.saturating_sub(4)) {
+        let _ = writeln!(o, "  {}", style.dim(&line));
+    }
+    let _ = writeln!(
+        o,
+        "  {}",
+        style.dim("Caches and logs would be freed at once.")
+    );
+}
+
+/// One app: its name, what removing it frees or why it cannot be removed,
+/// and each item.
+fn app_section(o: &mut String, plan: &Plan, home: &Path, style: Style) {
     let app = &plan.app;
     let version = app
         .version
@@ -151,30 +229,6 @@ pub fn render(plan: &Plan, home: &Path, style: Style) -> String {
         }
         let _ = writeln!(o);
     }
-
-    if app.blocked.is_none() {
-        let held: u64 = plan
-            .items
-            .iter()
-            .filter(|item| item.selected && Hold::Costly.holds(item.recovery))
-            .map(|item| item.bytes)
-            .sum();
-        let days = HOLD_PERIOD.as_secs() / 86_400;
-        let _ = writeln!(
-            o,
-            "  {}",
-            style.dim(&format!(
-                "The app, its settings and its data ({}) would be held {days} days for undo.",
-                format::bytes(held)
-            ))
-        );
-        let _ = writeln!(
-            o,
-            "  {}",
-            style.dim("Caches and logs would be freed at once.")
-        );
-    }
-    out
 }
 
 fn row(o: &mut String, item: &Item, home: &Path, style: Style) {
@@ -280,6 +334,67 @@ mod tests {
         assert!(text.lines().all(|l| columns(l) <= 80), "{text}");
         assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
         assert!(!text.contains('\x1b'));
+    }
+
+    fn second() -> Plan {
+        Plan {
+            app: app("Notes", "org.sample.notes", None),
+            total_bytes: 50 * MB,
+            item_count: 2,
+            items: vec![
+                item("/Applications/Notes.app", "The app", Match::App, 40 * MB),
+                item(
+                    "/home/sam/Library/Containers/org.sample.notes",
+                    "App data (sandbox)",
+                    Match::Id,
+                    10 * MB,
+                ),
+            ],
+            unreadable: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn several_apps_are_each_shown_as_alone_and_then_added_up() {
+        let several = Several {
+            total_bytes: 441 * MB,
+            item_count: 5,
+            apps: vec![sample(None), second()],
+        };
+        let text = render_several(&several, Path::new("/home/sam"), Style::plain());
+        let position = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("missing {needle:?} in:\n{text}"))
+        };
+        assert_eq!(text.matches("nothing has been removed").count(), 1);
+        assert!(position("Chat 2.5 · com.example.chat") < position("391 MB can be freed"));
+        assert!(position("Found by name only") < position("Notes 2.5 · org.sample.notes"));
+        assert!(position("50.0 MB can be freed · 2 items") < position("Together:"));
+        assert!(text.contains("Together: 441 MB can be freed · 5 items in 2 apps"));
+        assert!(text.contains("The apps, their settings and data (351 MB) would be held 7 days"));
+        assert_eq!(text.matches("would be freed at once").count(), 1);
+        assert!(text.lines().all(|l| columns(l) <= 80), "{text}");
+        assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
+
+        // One that cannot be removed stops the lot, and the preview says so.
+        let mut blocked = sample(Some("is running; quit it first"));
+        for item in &mut blocked.items {
+            item.selected = false;
+        }
+        let several = Several {
+            total_bytes: 50 * MB,
+            item_count: 2,
+            apps: vec![blocked, second()],
+        };
+        let text = render_several(&several, Path::new("/home/sam"), Style::plain());
+        assert!(text.contains("Cannot be removed: Chat is running; quit it first."));
+        assert!(
+            text.contains("Nothing would be removed: Chat cannot be"),
+            "{text}"
+        );
+        assert!(text.contains("Leave it out to remove the rest."));
+        assert!(!text.contains("Together") && !text.contains("would be held"));
+        assert!(text.lines().all(|l| columns(l) <= 80), "{text}");
     }
 
     #[test]

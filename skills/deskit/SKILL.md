@@ -27,6 +27,7 @@ Agreement covers what the preview showed. If they want only part of it, narrow t
 - **Never pass `--release`, and never run `dkit release`,** unless the person asks in their own words for the space to be freed for good. Both delete permanently and end undo.
 - **Never run `dkit keep remove`** unless the person asks. It removes a protection they set.
 - **Never remove with `rm`, `find -delete` or similar** what `dkit` skipped or refused. A refusal is the tool's answer; report it.
+- **Never take build folders or installers out of a folder a cloud service keeps in sync** (iCloud Drive, Dropbox, OneDrive and the like) by any other means, after `dkit` has left it alone. Removing a file there deletes it on the person's other devices too. Say what `dkit` reported and stop.
 - **Never set a different `HOME`** or point `dkit` at another user's files.
 - **Never run `sudo dkit`.** It works on the person's own files and does not need it.
 
@@ -52,6 +53,15 @@ Safe to run without asking. Add `--json` to any of them and read the fields rath
 Without `--json` or `--plain`, some commands open a full-screen view when run in a terminal. Always pass one of the two.
 
 `dkit status --json --watch` prints one JSON object per line, each with the same fields as `dkit status --json`, every 2 seconds unless `--interval` says otherwise. Always give it `--count`: without one it runs until it is stopped, and you would wait on it for good. `--watch` needs `--json`.
+
+`dkit status --json` leaves out what the system does not report: `battery` is `null` on a machine without one (and on Windows for now), `disk_io` can be `null`, and `temperatures` can be empty. Say the reading is not available; never report it as zero. These are readings, so pass them on as they are and do not grade the machine's health from them. Sensor names in `temperatures` are the system's own.
+
+`dkit analyze --json` marks an entry that a cleanup command covers with `covered_by`: `command` is `clean` or `purge`, `id` is the rule or kind, and `on_by_default` is `false` for a cleanup rule that only runs when named. A mark is a pointer, not a result. It does not mean the entry would be removed: follow it with the matching preview and go by what that lists.
+
+- `"command": "clean"`: `dkit clean --dry-run --json`. When `on_by_default` is `false`, the rule costs something to get back; say so, and preview it with `--include <id>` only if the person wants it.
+- `"command": "purge"`: `dkit purge <folder> --dry-run --json`, on the folder that holds the project.
+
+An entry with no mark is not covered. Do not remove it yourself.
 
 `dkit doctor` reports and fixes nothing. Each check has a `state`: `ok`, `note` or `unknown`. Pass a `note` on with its `advice` and let the person act on it; do not carry the advice out yourself, for example by deleting a startup item's file. `unknown` means the check could not be made, not that something is wrong. On Linux and Windows only the disk space check exists.
 
@@ -82,6 +92,7 @@ dkit purge <folder> --yes --json
 - Only projects with no activity for 30 days are selected. `--min-age <days>` changes that; `--min-age 0` selects everything found. Do not lower it unless the person asks.
 - Say which projects are affected. After a purge they must install or build again before working on those projects.
 - To purge only some projects, pass those project folders as the paths.
+- A folder a cloud service keeps in sync is never looked in. It appears in `skipped` with `synced_by` naming the service, and naming one as the folder fails with the reason. Tell the person their projects there were left alone and why; there is no option to change it.
 
 **Installers** covers installer files the person has finished with: `.dmg`, `.pkg`, `.deb`, `.rpm` and `.msi` files at the top of their Downloads and Desktop folders.
 
@@ -94,20 +105,23 @@ dkit installers --yes --json
 - Only installers that arrived at least 7 days ago are selected. `--min-age <days>` changes that. Do not lower it unless the person asks: a recent installer may not have been run yet.
 - Name the files in the preview. Whether an installer was actually run cannot be known, so the person decides.
 - Everything it removes is held for 7 days. It has no way to delete at once.
+- A Desktop or Downloads folder that a cloud service keeps in sync is not looked in: it is in `skipped` with `synced_by`, and missing from `folders`. With iCloud's "Desktop & Documents Folders" on, that is the Desktop. Say so if the person expected files from there.
 - On macOS the system may ask the person to let the terminal read Downloads or Desktop. If a folder is under `unreadable`, say so; do not try another way in.
 
-**Uninstall** removes one app with the settings, data and caches filed under its identifier. macOS only.
+**Uninstall** removes an app with the settings, data and caches filed under its identifier. macOS only.
 
 ```sh
 dkit uninstall --list --json
 dkit uninstall <app> --dry-run --json
 dkit uninstall <app> --yes --json
+dkit uninstall <app> <app> --dry-run --json   # several: one preview, one run
 ```
 
 - Name the app as the list shows it, or by its `bundle_id` if two apps share a name.
 - Say plainly that the person's settings and data in that app go with it. They are held for 7 days, so `dkit undo` brings the app and its data back together.
 - An app with `blocked` set cannot be removed: it is part of macOS, it is running, or it needs an administrator. Report the reason. Do not quit the app for them, and never reach for `sudo` or `rm`.
 - Items with `"matched": "name"` are only shown. Do not remove them yourself; tell the person where they are.
+- Several apps can be named in one command. The preview then lists each under `apps`, with totals for all of them; with one app there is no `apps` field. It is all or none: if any app named cannot be found, matches more than one app or is `blocked`, `--yes` fails, says which, and removes nothing. Report that, and run it again without that app only if the person agrees to the shorter list. All of them make one run, so one `dkit undo` brings every app back.
 
 Offer cheap things first: what rebuilds itself, then what must be downloaded again, and last anything the person might miss. Point out items they would care about even when `dkit` calls them safe, such as a project they mentioned earlier in the conversation.
 

@@ -3,13 +3,24 @@
 Removes an app together with what it left behind: settings, data, caches and background helpers. **macOS only** for now.
 
 ```sh
-dkit uninstall                   # choose an app from a list, then review what would go
+dkit uninstall                   # choose from a list, then review what would go
 dkit uninstall --list            # every app Deskit can see, and which it can remove
 dkit uninstall Chat --dry-run    # what removing Chat would take; changes nothing
 dkit uninstall Chat              # review, untick what should stay, confirm
+dkit uninstall Chat Notes "Photo Editor" --dry-run   # several at once
 ```
 
 Name the app by its name as Finder shows it, its bundle identifier (`com.example.chat`) or its full path. In the list, type to search by name or identifier.
+
+## Several apps at once
+
+Name as many apps as you like, each the same way as one. In the list, press `tab` on each app to tick it, then `enter`; with nothing ticked, `enter` takes the app the cursor is on.
+
+- **All of them, or none.** Every app named is found first. If one cannot be found, matches more than one app, is running, is part of macOS or needs an administrator, the command stops, says which, and changes nothing. Leave that one out and run it again.
+- **Each app is judged alone**, exactly as if you had removed it by itself. Removing two apps together never lets one take a file that belongs to the other, or one that neither could take alone.
+- **The preview shows each app** with what goes with it, then the total.
+- **One run, one undo.** The apps are recorded as a single run: `dkit undo` puts all of them back, and `dkit history` shows one line for the command you typed. To put back only one of them, name its paths: `dkit history <run>` lists them, then `dkit undo <run> /Applications/Chat.app ~/Library/Preferences/com.example.chat.plist`.
+- An app named twice, by its name and its path say, is removed once.
 
 ## What goes with the app
 
@@ -60,7 +71,7 @@ These limits are built into the program:
 
 - **Only app bundles in `/Applications` and `~/Applications`**, directly inside or one folder down. Never a link to an app.
 - **Only entries directly inside the Library folders listed above**, and only when their name carries the app's identifier. Never anything inside Documents, Desktop, Mail, Keychains or any other folder.
-- **Never another installed app's files.** If `com.example.chat.pro` is installed, files named for it are not taken as part of `com.example.chat`.
+- **Never another installed app's files.** If `com.example.chat.pro` is installed, files named for it are not taken as part of `com.example.chat`. That holds when both are removed in one run: each still counts as installed while the other is planned and moved.
 - **Never an app's files while the app stays.** If the app itself cannot be moved, its settings and data are left where they are.
 - **No administrator rights, ever.**
 - **Your [keep list](keep.md) is respected**, and symbolic links are never followed or removed.
@@ -73,3 +84,5 @@ These limits are built into the program:
 - macOS may refuse to let a terminal move some app containers. Those are reported as "could not be moved" and left where they are. Granting your terminal Full Disk Access in System Settings › Privacy & Security helps.
 - `~/Library/Cookies` usually cannot be read from a terminal; the preview says so.
 - Apps nested more than one folder deep are not listed.
+- When two installed apps have identifiers where one starts with the other (`com.example.suite` and `com.example.suite.editor`), files named for the longer one could belong to either, so neither takes them, alone or together. They are left in your Library.
+- An assistant using [`dkit mcp`](../mcp.md) previews and removes one app at a time.

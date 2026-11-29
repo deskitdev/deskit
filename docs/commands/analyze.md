@@ -28,6 +28,32 @@ Counting uses up to half of the processor's cores, six at most, so the machine s
 
 The analyzer only reads. It never changes or removes anything.
 
+## What clean or purge covers
+
+An entry that a cleanup command knows about carries a mark after its name:
+
+| Mark | Meaning |
+|---|---|
+| `clean: app-caches` | The cleanup rule `app-caches` covers this entry |
+| `clean: xcode-derived-data, off` | A rule covers it, but that rule is off by default and only runs with `--include` |
+| `purge: node-modules` | It is a build folder of that kind, with the proof purge asks for |
+
+In the explorer, the line above the keys says what the mark on the highlighted entry means.
+
+**A mark means covered, not "would be removed now".** A rule can be off by default, wait until files are a week old, or skip a cache whose app is running. A build folder is only selected when its project has been idle for 30 days. Your [keep list](keep.md) wins over all of it. The command's own preview is what says what would go:
+
+```sh
+dkit clean --dry-run                     # for a `clean:` mark
+dkit clean --include <rule> --dry-run    # for one marked `off`
+dkit purge <folder> --dry-run            # for a `purge:` mark; the folder that holds the project
+```
+
+- The marks come from the same code that plans a clean or a purge: the rules' own paths and exclusions, the limits on [what can never be cleaned](clean.md#what-can-never-be-cleaned), the purge kinds and their proof, and [where purge may go](purge.md#what-purge-never-does). There is no second list.
+- Only the entry itself is judged. `~/Library/Caches` has no mark; the folders inside it do.
+- Nothing in a protected place is ever marked, and neither is a symbolic link or a build folder in a [synced folder](purge.md#folders-a-cloud-service-keeps-in-sync).
+- Marking costs no extra pass over the disk. Each entry of the folder on screen is checked once when the folder is opened, by its path, and only a folder with a build folder's name has its proof looked up.
+- [Installers](installers.md) and [uninstall](uninstall.md) are not marked.
+
 ## One-off report
 
 ```sh
@@ -36,6 +62,8 @@ dkit analyze . --plain --limit 30    # list more entries (default 15)
 dkit analyze . --plain --top-files 20
 dkit analyze . --json                # every entry, for scripts
 ```
+
+With `--json`, a covered entry has `covered_by`: `command` (`clean` or `purge`), `id` (the rule or kind), `name`, and `on_by_default`. Entries nothing covers have no such field. The text report explains the marks under the list whenever it shows one.
 
 ## How sizes are measured
 

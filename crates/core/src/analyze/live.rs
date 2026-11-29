@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use jwalk::{Parallelism, WalkDirGeneric};
 
-use super::{File, real_root, threads};
+use super::{Covered, File, real_root, threads};
 use crate::Result;
 use crate::fsutil::{LinkSet, disk_size, first_sighting};
 
@@ -37,6 +37,9 @@ pub struct Row {
     /// True while `bytes` may still grow: the scan has not finished here, or
     /// was stopped before it did. The size is then a lower bound.
     pub counting: bool,
+    /// The cleanup rule or purge kind that covers this entry, once a
+    /// [`Marker`](super::Marker) has looked.
+    pub covered_by: Option<Covered>,
 }
 
 /// What one folder holds directly, from a single read of it. Files have
@@ -87,6 +90,7 @@ pub fn list(dir: &Path) -> Result<Listing> {
             is_dir,
             file_count: u64::from(!is_dir),
             counting: is_dir,
+            covered_by: None,
         });
     }
     sort(&mut rows);

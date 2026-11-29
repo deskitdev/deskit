@@ -1,5 +1,7 @@
-//! Choosing which app to uninstall. This screen only picks one; the review
-//! of what would go, and the removal, come after it.
+//! Choosing which apps to uninstall. This screen only picks; the review of
+//! what would go, and the removal, come after it.
+
+use std::path::PathBuf;
 
 use anyhow::Result;
 use deskit_core::uninstall::App;
@@ -19,6 +21,9 @@ pub struct Picker {
     blocked: usize,
     /// What has been typed to narrow the list.
     filter: String,
+    /// Apps ticked to be removed together, by path. They stay ticked while
+    /// a search hides them, and the heading says how many there are.
+    ticked: Vec<PathBuf>,
     list: ListState,
 }
 
@@ -35,6 +40,7 @@ impl Picker {
             apps,
             blocked,
             filter: String::new(),
+            ticked: Vec::new(),
             list,
         }
     }
@@ -55,26 +61,46 @@ impl Picker {
         self.list.select((!self.shown().is_empty()).then_some(0));
     }
 
-    /// Handles a key. `Some` ends the screen: with the chosen app, or `None`
-    /// inside to leave without choosing.
-    fn on_key(&mut self, key: KeyEvent) -> Option<Option<App>> {
+    /// Handles a key. `Some` ends the screen: with the chosen apps, or with
+    /// none to leave without choosing.
+    fn on_key(&mut self, key: KeyEvent) -> Option<Vec<App>> {
         if is_ctrl_c(&key) {
-            return Some(None);
+            return Some(Vec::new());
         }
         let count = self.shown().len();
         let at = self.list.selected().unwrap_or(0);
         match key.code {
             // Letters go to the filter, so only esc leaves.
-            KeyCode::Esc if self.filter.is_empty() => return Some(None),
+            KeyCode::Esc if self.filter.is_empty() => return Some(Vec::new()),
             KeyCode::Esc => {
                 self.filter.clear();
                 self.refilter();
             }
             KeyCode::Up => self.list.select(Some(at.saturating_sub(1))),
             KeyCode::Down if count > 0 => self.list.select(Some((at + 1).min(count - 1))),
+            // Tab, since every letter and the space bar belong to the search.
+            KeyCode::Tab => {
+                if let Some(path) = self.shown().get(at).map(|app| app.path.clone()) {
+                    match self.ticked.iter().position(|ticked| *ticked == path) {
+                        Some(index) => drop(self.ticked.remove(index)),
+                        None => self.ticked.push(path),
+                    }
+                }
+            }
             KeyCode::Enter => {
+                // The ticked apps, in the order of the list; with none
+                // ticked, the one the cursor is on.
+                let ticked: Vec<App> = self
+                    .apps
+                    .iter()
+                    .filter(|app| self.ticked.contains(&app.path))
+                    .cloned()
+                    .collect();
+                if !ticked.is_empty() {
+                    return Some(ticked);
+                }
                 if let Some(app) = self.shown().get(at) {
-                    return Some(Some((*app).clone()));
+                    return Some(vec![(*app).clone()]);
                 }
             }
             KeyCode::Backspace => {
@@ -91,15 +117,15 @@ impl Picker {
     }
 }
 
-/// Shows the list. Returns the chosen app, or `None` if the user left.
-pub fn run(apps: Vec<App>) -> Result<Option<App>> {
+/// Shows the list. Returns the chosen apps, or none if the user left.
+pub fn run(apps: Vec<App>) -> Result<Vec<App>> {
     let mut terminal = ratatui::init();
     let result = session(&mut terminal, Picker::new(apps));
     ratatui::restore();
     result
 }
 
-fn session(terminal: &mut DefaultTerminal, mut picker: Picker) -> Result<Option<App>> {
+fn session(terminal: &mut DefaultTerminal, mut picker: Picker) -> Result<Vec<App>> {
     loop {
         terminal.draw(|frame| draw(frame, &mut picker))?;
         if let Event::Key(key) = event::read()?
@@ -126,6 +152,12 @@ pub fn draw(frame: &mut Frame, picker: &mut Picker) {
         ),
         dim(format!("  {} apps", picker.apps.len())),
     ];
+    if !picker.ticked.is_empty() {
+        head.push(Span::styled(
+            format!(" · {} ticked", picker.ticked.len()),
+            Style::new().fg(ACCENT),
+        ));
+    }
     if picker.blocked > 0 {
         head.push(dim(format!(
             " · {} more cannot be removed (dkit uninstall --list says why)",
@@ -161,7 +193,13 @@ pub fn draw(frame: &mut Frame, picker: &mut Picker) {
             .iter()
             .map(|app| {
                 let name: String = app.name.chars().take(width).collect();
+                let mark = if picker.ticked.contains(&app.path) {
+                    "✓"
+                } else {
+                    " "
+                };
                 ListItem::new(Line::from(vec![
+                    Span::styled(format!(" {mark}"), Style::new().fg(ACCENT)),
                     Span::raw(format!(" {name:<width$}  ")),
                     dim(format!(
                         "{:<10}  {}",
@@ -180,6 +218,7 @@ pub fn draw(frame: &mut Frame, picker: &mut Picker) {
 
     let keys = hints(&[
         ("↑↓", "move"),
+        ("tab", "tick several"),
         ("enter", "see what would be removed"),
         ("esc", super::leave()),
     ]);
@@ -188,8 +227,6 @@ pub fn draw(frame: &mut Frame, picker: &mut Picker) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use ratatui::crossterm::event::KeyModifiers;
 
     use super::*;
@@ -214,7 +251,7 @@ mod tests {
         ])
     }
 
-    fn press(picker: &mut Picker, code: KeyCode) -> Option<Option<App>> {
+    fn press(picker: &mut Picker, code: KeyCode) -> Option<Vec<App>> {
         picker.on_key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
@@ -232,8 +269,48 @@ mod tests {
         assert!(text.contains("type to search"));
 
         press(&mut p, KeyCode::Down);
-        let chosen = press(&mut p, KeyCode::Enter).unwrap().unwrap();
-        assert_eq!(chosen.name, "Notes");
+        let chosen = press(&mut p, KeyCode::Enter).unwrap();
+        assert_eq!(chosen.len(), 1);
+        assert_eq!(chosen[0].name, "Notes");
+    }
+
+    #[test]
+    fn tab_ticks_several_and_enter_takes_the_ticked_ones() {
+        let mut p = picker();
+        assert!(screen(&mut p).contains("tick several"));
+        assert!(press(&mut p, KeyCode::Tab).is_none());
+        press(&mut p, KeyCode::Down);
+        press(&mut p, KeyCode::Down);
+        press(&mut p, KeyCode::Tab);
+        let text = screen(&mut p);
+        assert!(text.contains("2 ticked"), "{text}");
+        assert_eq!(text.matches('✓').count(), 2, "{text}");
+
+        // A search hides a ticked app without unticking it, and the cursor
+        // being elsewhere does not add the app under it.
+        for typed in "notes".chars() {
+            press(&mut p, KeyCode::Char(typed));
+        }
+        let text = screen(&mut p);
+        assert!(text.contains("2 ticked") && !text.contains('✓'), "{text}");
+        let chosen = press(&mut p, KeyCode::Enter).unwrap();
+        let names: Vec<&str> = chosen.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["Chat", "Player"]);
+
+        // Tab again unticks; with nothing ticked, enter takes the one app.
+        let mut p = picker();
+        press(&mut p, KeyCode::Tab);
+        press(&mut p, KeyCode::Tab);
+        assert!(!screen(&mut p).contains("ticked ·") && p.ticked.is_empty());
+        assert_eq!(press(&mut p, KeyCode::Enter).unwrap().len(), 1);
+        // A space is still part of a search, not a tick.
+        let mut p = picker();
+        press(&mut p, KeyCode::Char(' '));
+        assert!(p.ticked.is_empty() && p.filter == " ");
+        // Leaving with apps ticked chooses nothing.
+        let mut p = picker();
+        press(&mut p, KeyCode::Tab);
+        assert!(press(&mut p, KeyCode::Esc).unwrap().is_empty());
     }
 
     #[test]
@@ -249,10 +326,7 @@ mod tests {
         for _ in 0..5 {
             press(&mut p, KeyCode::Down);
         }
-        assert_eq!(
-            press(&mut p, KeyCode::Enter).unwrap().unwrap().name,
-            "Player"
-        );
+        assert_eq!(press(&mut p, KeyCode::Enter).unwrap()[0].name, "Player");
 
         // `q` is a letter here, not a way out.
         let mut p = picker();
@@ -266,9 +340,13 @@ mod tests {
         press(&mut p, KeyCode::Char('c'));
         assert!(press(&mut p, KeyCode::Esc).is_none());
         assert!(p.filter.is_empty());
-        assert!(matches!(press(&mut p, KeyCode::Esc), Some(None)));
+        assert!(press(&mut p, KeyCode::Esc).is_some_and(|chosen| chosen.is_empty()));
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert!(matches!(picker().on_key(ctrl_c), Some(None)));
+        assert!(
+            picker()
+                .on_key(ctrl_c)
+                .is_some_and(|chosen| chosen.is_empty())
+        );
     }
 
     #[test]

@@ -10,7 +10,9 @@ use deskit_core::held::HOLD_PERIOD;
 use deskit_core::installers::{Found, Kind, Plan};
 
 use super::clean::recovery;
-use super::{ROW_BAR, Style, age_text, fraction, more_line, plural, size_row, squeeze, tilde};
+use super::{
+    ROW_BAR, Style, age_text, fraction, more_line, plural, size_row, squeeze, synced_section, tilde,
+};
 
 pub struct Context<'a> {
     pub home: &'a Path,
@@ -39,10 +41,14 @@ pub fn render(plan: &Plan, ctx: &Context, style: Style) -> String {
         plan.found.iter().partition(|f| f.selected);
 
     if selected.is_empty() {
-        let text = if recent.is_empty() {
+        // Names the two folders only when both were looked in.
+        let all_looked_in = plan.skipped.iter().all(|s| s.synced_by.is_none());
+        let text = if !recent.is_empty() {
+            "No installers old enough to remove right now."
+        } else if all_looked_in {
             "No installers found in Downloads or on the Desktop."
         } else {
-            "No installers old enough to remove right now."
+            "No installers found."
         };
         let _ = writeln!(o, "  {}\n", style.bold(text));
     } else {
@@ -94,13 +100,24 @@ pub fn render(plan: &Plan, ctx: &Context, style: Style) -> String {
         let _ = writeln!(o);
     }
 
-    if !plan.skipped.is_empty() {
+    let synced = plan
+        .skipped
+        .iter()
+        .filter_map(|s| Some((s.path.as_path(), s.synced_by.as_deref()?)));
+    synced_section(o, synced, ctx.home, style);
+
+    let others = plan
+        .skipped
+        .iter()
+        .filter(|s| s.synced_by.is_none())
+        .count();
+    if others > 0 {
         let _ = writeln!(
             o,
             "  {}\n",
             style.dim(&format!(
                 "{} left alone (kept, or not what the name says) · --json lists them",
-                plural(plan.skipped.len() as u64, "entry", "entries")
+                plural(others as u64, "entry", "entries")
             ))
         );
     }
@@ -260,6 +277,7 @@ mod tests {
             skipped: vec![Skipped {
                 path: PathBuf::from("/home/sam/Downloads/renamed.dmg"),
                 reason: "its content is not what its name says".into(),
+                synced_by: None,
             }],
             unreadable: vec![PathBuf::from("/home/sam/Desktop")],
         }
@@ -271,6 +289,25 @@ mod tests {
             all,
             elapsed: Some(Duration::from_millis(40)),
         }
+    }
+
+    #[test]
+    fn a_synced_folder_is_named_with_its_service_and_the_reason() {
+        let mut plan = sample();
+        plan.skipped.push(Skipped {
+            path: PathBuf::from("/home/sam/Desktop"),
+            reason: "is kept in sync by iCloud Drive, so it was not looked in".into(),
+            synced_by: Some("iCloud Drive".into()),
+        });
+        let text = render(&plan, &ctx(false), Style::plain());
+        assert!(
+            text.contains("Synced folders, left alone\n  ~/Desktop  iCloud Drive\n"),
+            "{text}"
+        );
+        assert!(text.contains("devices too."));
+        assert!(text.contains("1 entry left alone (kept, or not what the name says)"));
+        assert!(text.lines().all(|l| columns(l) <= 80), "{text}");
+        assert!(!render(&sample(), &ctx(false), Style::plain()).contains("Synced"));
     }
 
     #[test]

@@ -60,9 +60,9 @@ Nothing is sent anywhere by Deskit. The server runs on your machine and talks on
 
 | Tool | What it does | Changes files |
 |---|---|---|
-| `status` | CPU, memory, disks, network, busiest processes | No |
+| `status` | CPU, memory, disks and their activity, network, battery, temperatures, busiest processes | No |
 | `doctor` | A few checks worth knowing about; reports only, fixes nothing | No |
-| `analyze` | What is using space in a folder | No |
+| `analyze` | What is using space in a folder, and which entries clean or purge covers | No |
 | `rules` | What Deskit can remove, and what each costs | No |
 | `clean_preview` | What a clean would remove | No |
 | `clean` | Carries out a clean that was previewed | Yes |
@@ -87,6 +87,7 @@ These limits are in the program, not in instructions the assistant could ignore:
 - **It cannot skip the hold.** The options `--release` and `--hold` have no counterpart here. As in a normal clean, only files that rebuild themselves are freed at once.
 - **It cannot shorten your keep list.** It can add to it; removing an entry is `dkit keep remove`, by you.
 - **It cannot change where purge looks.** When it names no folder, `purge_preview` looks in the folders you saved with [`dkit purge folders`](commands/purge.md#saved-folders). It can read that list this way, but there is no tool to add to it or take from it.
+- **It cannot reach into a folder a cloud service keeps in sync.** `purge_preview` does not look inside one and refuses one named as the place to look; `installers_preview` does not look in a synced Desktop or Downloads. Both say so, with the service, under `left_alone`. There is no argument that changes this.
 - **It cannot update or remove Deskit.** There is no tool for [`dkit update`](commands/update.md) or [`dkit remove`](commands/remove.md). The server never uses the network.
 - **It cannot reach beyond what `dkit` can.** The same limits apply as on the command line: see [what can never be cleaned](commands/clean.md#what-can-never-be-cleaned), [what purge never does](commands/purge.md#what-purge-never-does), [what installers never does](commands/installers.md#what-it-never-does) and [what uninstall never does](commands/uninstall.md#what-uninstall-never-does).
 
@@ -108,6 +109,9 @@ Everything an assistant does appears in `dkit history`, the same as what you do 
 - Paths must be full paths or start with `~/`.
 - `purge_preview` without a folder uses your saved folders, as `dkit purge` does, but never the folder the server was started in: with nothing saved it asks for a folder instead. Its result says which it used.
 - On macOS, the first time an assistant's program reads Downloads or Desktop for `installers_preview`, the system may ask you whether to allow it.
+- `uninstall_preview` takes one app. To remove several, the assistant previews and removes each in turn, which makes one run per app; `dkit uninstall <app> <app>` in a terminal makes one run for all of them.
+- An entry that `analyze` marks with `covered_by` is one a cleanup rule or a purge kind covers. That is where to look next, not a list of what would go: the assistant follows it with `clean_preview` or `purge_preview` and goes by that.
+- In `status`, a reading the system does not give (`battery`, `disk_io`, a disk's `io`) is `null`, and `temperatures` is empty. That means "not reported", not zero.
 
 ## Assistants without MCP
 

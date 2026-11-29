@@ -24,10 +24,10 @@
 
 - **Clean**: app caches, logs and leftovers, as a list you can untick before anything is removed.
 - **Purge**: build folders (`node_modules`, `target`, `.venv`, ...) in projects you have not touched lately.
-- **Uninstall**: an app together with what it left behind (macOS).
+- **Uninstall**: an app, or several at once, together with what they left behind (macOS).
 - **Installers**: disk images and packages left in Downloads and on the Desktop after you installed what was in them.
-- **Analyze**: what is using disk space, folder by folder, with sizes filling in live.
-- **Status**: live CPU, memory, disks, network and the busiest processes.
+- **Analyze**: what is using disk space, folder by folder, with sizes filling in live, and a mark on what clean or purge covers.
+- **Status**: live CPU, memory, disks, network and the busiest processes, with battery, temperatures and disk activity where the system reports them.
 - **Doctor**: a short report of things worth knowing, such as a nearly full disk or a startup item whose program is gone. It only reports.
 - **Undo**: anything that costs time or bandwidth to get back is held for 7 days, not deleted.
 - **AI assistants**: a built-in MCP server and plugins for Claude Code, Codex and Gemini CLI. Ask in your own words; anything you could miss stays held.
@@ -71,10 +71,10 @@ dkit clean --dry-run           # what a clean would remove; changes nothing
 dkit clean                     # review the list, untick what stays, confirm
 dkit purge ~/code --dry-run    # build folders in old projects under ~/code
 dkit purge folders add ~/code  # save it, so a bare `dkit purge` looks there
-dkit uninstall                 # choose an app, see what goes with it (macOS)
+dkit uninstall                 # choose apps, see what goes with them (macOS)
 dkit installers --dry-run      # installer files you have finished with
 dkit analyze ~                 # explore what is using disk space
-dkit status                    # live system monitor
+dkit status                    # live system monitor, with battery and temperatures
 dkit doctor                    # a few checks worth knowing about; changes nothing
 dkit undo                      # put back what the last run is holding
 dkit history                   # past runs and what can still be undone
@@ -101,7 +101,7 @@ Rules that cost something to get back are off by default. `dkit clean --rules`, 
 These limits are in the code and no rule can lift them:
 
 - **Clean** only reaches your home and temp folders. Documents, Desktop, Downloads, Pictures, keys and credentials, app settings and app data are protected, along with any folder that contains them. See [`guard.rs`](crates/core/src/clean/guard.rs).
-- **Purge** only takes a folder with a known name that still has proof a tool made it, such as `node_modules` next to a `package.json`. See [`purge/`](crates/core/src/purge).
+- **Purge** only takes a folder with a known name that still has proof a tool made it, such as `node_modules` next to a `package.json`. It leaves folders a cloud service keeps in sync alone, since removing something there removes it on your other devices. See [`purge/`](crates/core/src/purge).
 - **Installers** only takes an ordinary file at the top of Downloads or Desktop whose name ends like an installer and whose content proves it is one. It is always held, never deleted at once. See [`installers/`](crates/core/src/installers).
 - **Uninstall** only takes an app bundle from an applications folder, and Library entries whose name carries that app's identifier. It never asks for administrator rights. See [`uninstall/`](crates/core/src/uninstall).
 - Symbolic links are never followed or removed, every item is checked again at the moment it is moved, and nothing on your keep list is ever removed.

@@ -82,6 +82,81 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// Answers whether a cleanup rule covers one path, without looking for
+/// anything: the other direction from [`plan`], which starts at the rules
+/// and finds the paths. It is built from the same patterns, the same
+/// exclusions and the same guard, so it cannot say yes to a place a clean
+/// could never take something from.
+///
+/// "Covers" is about the location only. Whether the item would be removed
+/// now also depends on its age, on whether its app is running and on the
+/// keep list, which only a plan works out.
+#[derive(Debug, Clone)]
+pub struct Coverage {
+    env: Env,
+    guard: Guard,
+    rules: Vec<Covering>,
+}
+
+#[derive(Debug, Clone)]
+struct Covering {
+    rule: Rule,
+    paths: Vec<Pattern>,
+    excludes: Vec<Pattern>,
+}
+
+impl Coverage {
+    pub fn new(rules: &[Rule], env: &Env) -> Result<Self> {
+        let parse = |rule: &Rule, patterns: &[String]| {
+            patterns
+                .iter()
+                .map(|text| {
+                    Pattern::parse(text)
+                        .map_err(|why| Error::InvalidRules(format!("rule `{}`: {why}", rule.id)))
+                })
+                .collect::<Result<Vec<_>>>()
+        };
+        let rules = rules
+            .iter()
+            .map(|rule| {
+                Ok(Covering {
+                    rule: rule.clone(),
+                    paths: parse(rule, &rule.paths)?,
+                    excludes: parse(rule, &rule.exclude)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            env: env.clone(),
+            guard: Guard::new(env),
+            rules,
+        })
+    }
+
+    /// The rule that covers `real`, a path with its links resolved: the
+    /// first, in rule-file order, that names exactly this path and does not
+    /// exclude it. `None` when no rule does, when the guard would refuse the
+    /// path, and for a link, which a clean never takes.
+    pub fn rule_for(&self, real: &std::path::Path) -> Option<&Rule> {
+        let covering = self.rules.iter().find(|covering| {
+            covering
+                .paths
+                .iter()
+                .any(|pattern| pattern.matches(&self.env, real))
+                && !covering
+                    .excludes
+                    .iter()
+                    .any(|pattern| pattern.matches(&self.env, real))
+        })?;
+        self.guard.check(real).ok()?;
+        // Asked last, and only of a path a rule names: it reads the disk.
+        let link = real
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink());
+        (!link).then_some(&covering.rule)
+    }
+}
+
 /// Works out what `rules` would remove. Nothing is modified.
 ///
 /// `now` is passed in so age limits can be tested.

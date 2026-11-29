@@ -6,6 +6,7 @@ Things to know before using or recommending it:
 
 - Every command that removes files has a preview (`--dry-run`) and does nothing without a go-ahead (`--yes`) outside a terminal.
 - Removed files that cost something to get back are held for 7 days and `dkit undo` puts them back. Only `dkit release`, or `--release`, deletes for good. `dkit installers` has no `--release`: installer files are always held.
+- `dkit purge` and `dkit installers` never take anything from a folder a cloud service keeps in sync (iCloud Drive, Dropbox, OneDrive and the like), because that would delete it on the person's other devices. There is no option to override it; do not remove such files another way.
 - Every command prints JSON with `--json`. `dkit status --json --watch` prints one JSON object per line until stopped.
 - It never uses the network by itself. Only `dkit update`, typed by the person, downloads anything.
 - AI assistants should use the MCP server (`dkit mcp`) where they can. It only removes what a preview showed, and anything a person could miss stays held for 7 days: only the person can end that early.
@@ -44,13 +45,13 @@ Updating and removing Deskit are the person's to do: `dkit update` and `dkit rem
 ## Commands
 
 - [clean](docs/commands/clean.md): caches, logs and leftovers; rules, costs, and what can never be cleaned
-- [purge](docs/commands/purge.md): build and dependency folders in projects that have been idle; `dkit purge folders` saves the folders to look in
-- [uninstall](docs/commands/uninstall.md): an app together with the settings, data and caches it left behind (macOS only)
-- [installers](docs/commands/installers.md): installer files (.dmg, .pkg, .deb, .rpm, .msi) at the top of Downloads and Desktop, recognised by content as well as name; always held for undo
+- [purge](docs/commands/purge.md): build and dependency folders in projects that have been idle; `dkit purge folders` saves the folders to look in; a folder a cloud service keeps in sync is left alone
+- [uninstall](docs/commands/uninstall.md): an app together with the settings, data and caches it left behind (macOS only); several apps can be named, and all go in one run or none does
+- [installers](docs/commands/installers.md): installer files (.dmg, .pkg, .deb, .rpm, .msi) at the top of Downloads and Desktop, recognised by content as well as name; always held for undo; a synced Desktop or Downloads is not looked in
 - [undo, history and release](docs/commands/undo.md): put items back, see past runs, free held space
 - [keep](docs/commands/keep.md): the user's list of what must never be removed
-- [analyze](docs/commands/analyze.md): what is using disk space, folder by folder
-- [status](docs/commands/status.md): CPU, memory, disks, network and processes; `--watch` with `--json` streams snapshots
+- [analyze](docs/commands/analyze.md): what is using disk space, folder by folder; marks the entries a cleanup rule or purge kind covers, which is a pointer to that command's preview and not a promise of removal
+- [status](docs/commands/status.md): CPU, memory, disks and their activity, network, battery, temperatures and processes; a reading the system does not give is absent, never zero; `--watch` with `--json` streams snapshots
 - [completion](docs/commands/completion.md): prints a tab-completion script for bash, zsh, fish, PowerShell or elvish; writes nothing
 - [update](docs/commands/update.md): replaces a `dkit` that the install script put in place with the latest release, after checking its checksum; the only command that uses the network
 - [remove](docs/commands/remove.md): removes Deskit itself, held files included; shows the list first

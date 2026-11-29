@@ -8,12 +8,12 @@ One page per command, in [`commands/`](commands).
 
 | Page | Command | What it does |
 |---|---|---|
-| [System status](commands/status.md) | `dkit status` | Live view of CPU, memory, disks, network and processes |
+| [System status](commands/status.md) | `dkit status` | Live view of CPU, memory, disks, network, battery, temperatures and processes |
 | [Doctor](commands/doctor.md) | `dkit doctor` | Checks a few things worth knowing about; reports only, changes nothing |
-| [Disk analyzer](commands/analyze.md) | `dkit analyze` | Shows what is using space, folder by folder |
+| [Disk analyzer](commands/analyze.md) | `dkit analyze` | Shows what is using space, folder by folder, and what clean or purge covers |
 | [Clean](commands/clean.md) | `dkit clean` | Removes caches, logs and leftovers, with review and undo |
 | [Purge](commands/purge.md) | `dkit purge` | Removes build folders from projects you have not touched lately |
-| [Uninstall](commands/uninstall.md) | `dkit uninstall` | Removes an app together with what it left behind (macOS) |
+| [Uninstall](commands/uninstall.md) | `dkit uninstall` | Removes an app, or several, together with what they left behind (macOS) |
 | [Installers](commands/installers.md) | `dkit installers` | Removes installer files you have finished with from Downloads and Desktop |
 | [Keep list](commands/keep.md) | `dkit keep` | Your own list of what must never be removed |
 | [Undo, history and release](commands/undo.md) | `dkit undo`, `dkit history`, `dkit release` | Puts cleaned items back, shows past runs, frees held space |

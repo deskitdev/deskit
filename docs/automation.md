@@ -40,6 +40,7 @@ dkit clean --rules --json
 dkit purge <path> --dry-run --json
 dkit uninstall --list --json
 dkit uninstall <app> --dry-run --json
+dkit uninstall <app> <app> --dry-run --json
 dkit purge --kinds --json
 dkit installers --dry-run --json
 dkit installers --kinds --json
@@ -62,6 +63,7 @@ dkit purge <path> --yes --json      # move idle projects' build folders aside; u
 dkit purge <path> --yes --release --json   # delete them at once; cannot be undone
 dkit installers --yes --json        # move finished installer files aside; undo for 7 days
 dkit uninstall <app> --yes --json   # move an app and its files aside; undo for 7 days (macOS)
+dkit uninstall <app> <app> --yes --json   # several apps in one run: all of them, or none
 dkit undo --json                    # put back everything the last run holds
 dkit undo <run-id> --json
 dkit undo <run-id> <path>... --json # only these items, or what was inside these folders
@@ -190,6 +192,7 @@ Only use `--release` or `dkit release` when the person asks for the space to be 
 - `found` is largest first and includes folders of recently active projects with `"selected": false`. `total_bytes` and `item_count` cover selected folders only.
 - `idle_days` is whole days since the project last showed activity, or `null` when that could not be worked out; such folders are not selected.
 - `--min-age <days>` changes what is selected (default 30; 0 selects everything).
+- An entry of `skipped` with `synced_by` is a folder a cloud service keeps in sync, such as `{ "path": "/Users/sam/Dropbox", "reason": "kept in sync by Dropbox, so it was not looked in", "synced_by": "Dropbox" }`. It was not entered, so whatever build folders are in it are not listed and cannot be purged. Naming such a folder as the path fails, with the service in the error. See [Purge](commands/purge.md#folders-a-cloud-service-keeps-in-sync). Do not work around it by removing the folders another way: on a synced folder that deletes them from the person's other devices.
 
 The preview also has `looked_in`, which says how `roots` were chosen: `named` (folders were given), `saved` (none were given, so the [saved folders](commands/purge.md#saved-folders) were used) or `here` (none were given or saved, so the current folder was used). `saved_not_searched` lists saved folders that could not be searched, each with a `reason`.
 
@@ -239,7 +242,7 @@ The preview also has `looked_in`, which says how `roots` were chosen: `named` (f
 - `found` is largest first and includes recent installers with `"selected": false`. `total_bytes` and `item_count` cover selected files only.
 - `age_days` is whole days since the file arrived or last changed, or `null` when that could not be worked out; such files are not selected.
 - `--min-age <days>` changes what is selected (default 7; 0 selects everything).
-- `skipped` lists entries named like an installer that were left alone. Files with other names are not mentioned at all.
+- `skipped` lists entries named like an installer that were left alone. Files with other names are not mentioned at all. A Desktop or Downloads folder that a cloud service keeps in sync is in `skipped` too, with `synced_by` naming the service; it is then missing from `folders`, because it was not looked in.
 
 `dkit installers --yes --json` prints the same shape as `dkit clean --yes --json`. `freed_*` is always zero: installers are held, and there is no `--release` or `--hold` here. `dkit installers --kinds --json` prints an array of kinds, each with `id`, `extensions`, `name`, `description`, `recovery` and `proof`.
 
@@ -266,6 +269,24 @@ The preview also has `looked_in`, which says how `roots` were chosen: `named` (f
 - `matched` is `app`, `id` (named exactly by the identifier), `id-related` (identifier plus an ending, or a team prefix) or `name`. Items matched by `name` always have `"selected": false` and are never removed.
 - When `app.blocked` is set, nothing is selected and `dkit uninstall <app> --yes` fails.
 - `dkit uninstall <app> --yes --json` prints the same shape as `dkit clean --yes --json`. An app's settings and data go with it, so show the preview first.
+
+With more than one app named, the preview has a different shape: the same object per app, under `apps`, and the totals of all of them.
+
+```json
+{
+  "dry_run": true,
+  "total_bytes": 520000000,
+  "item_count": 5,
+  "apps": [
+    { "app": { "name": "Chat", "bundle_id": "com.example.chat", "version": "3.1", "path": "/Applications/Chat.app", "blocked": null }, "total_bytes": 412000000, "item_count": 3, "items": [], "unreadable": [] },
+    { "app": { "name": "Notes", "bundle_id": "org.sample.notes", "version": "1.4", "path": "/Applications/Notes.app", "blocked": null }, "total_bytes": 108000000, "item_count": 2, "items": [], "unreadable": [] }
+  ]
+}
+```
+
+- One app named gives the single shape above, without `apps`. Check for `apps` if you pass a list that may hold one name or several.
+- Every app is found before anything is removed. If one is not found, matches several apps or has `blocked` set, `--yes` fails, the error says which, and nothing has changed. The preview still succeeds for a blocked app, with nothing of it selected.
+- `dkit uninstall <app> <app> --yes --json` makes one run: one `run_id`, and one `dkit undo` puts every app back.
 
 `dkit undo --json`
 
@@ -304,7 +325,21 @@ The preview also has `looked_in`, which says how `roots` were chosen: `named` (f
 
 `dkit release --yes --json` prints an array of `{ "run_id", "bytes", "items" }`, one per run released.
 
-`dkit status --json` has `host`, `cpu`, `memory`, `disks`, `networks`, `process_count` and `top_processes`.
+`dkit status --json` has `host`, `cpu`, `memory`, `disks`, `disk_io`, `networks`, `battery`, `temperatures`, `process_count` and `top_processes`.
+
+```json
+{
+  "disks": [{ "name": "Macintosh HD", "mount_point": "/", "total_bytes": 994662584320, "available_bytes": 415000000000, "used_bytes": 579662584320, "removable": false, "file_system": "apfs", "io": { "read_bytes_per_sec": 16384, "written_bytes_per_sec": 559927 } }],
+  "disk_io": { "read_bytes_per_sec": 16384, "written_bytes_per_sec": 559927 },
+  "battery": { "charge_percent": 57.0, "state": "discharging", "on_mains": false, "time_to_empty_secs": 16140, "time_to_full_secs": null, "cycle_count": 36, "health_percent": 99.8 },
+  "temperatures": [{ "label": "PMU tdie1", "celsius": 37.1 }, { "label": "NAND CH0 temp", "celsius": 35.0 }]
+}
+```
+
+- `battery` is `null` on a machine with no battery, and on Windows for now. `disk_io` and a disk's `io` are `null` when the system gives no counters. `temperatures` is empty when the machine reports no sensors.
+- **A missing reading is `null` or absent, never `0`.** Do not turn `null` into zero, and do not report it as a fault: it means the system did not say.
+- `state` is `charging`, `discharging`, `full`, `not_charging` or `unknown`. The two times are the system's own estimates and are often `null`.
+- The battery is read at most every 30 seconds and temperatures every 5, so several lines of `--watch` in a row can carry the same reading. See [System status](commands/status.md#battery-temperatures-and-disk-activity).
 
 `dkit status --json --watch` prints that same object again and again, each on one line (JSON Lines), every `--interval` seconds (default 2, at least 0.2), each line sent as soon as it is taken:
 
@@ -323,6 +358,15 @@ dkit status --json --watch | while read -r line; do ...; done
 
 `dkit doctor --json` has `checked_unix`, `checks` and `limits`. Each check has `id`, `title`, `state` (`ok`, `note` or `unknown`), `summary`, `items` and `advice`. The exit code is `0` whatever the checks say. See [Doctor](commands/doctor.md#output).
 
-`dkit analyze --json` has `root`, `total_bytes`, `file_count`, `dir_count`, `unreadable`, `entries` and `largest_files`. `entries` are the direct children of `root`, largest first.
+`dkit analyze --json` has `root`, `total_bytes`, `file_count`, `dir_count`, `unreadable`, `entries` and `largest_files`. `entries` are the direct children of `root`, largest first. Each has `name`, `path`, `bytes`, `is_dir` and `file_count`, and one that a cleanup command covers also has `covered_by`:
+
+```json
+{ "name": "node_modules", "path": "/Users/sam/code/shop/node_modules", "bytes": 4294967296, "is_dir": true, "file_count": 48211,
+  "covered_by": { "command": "purge", "id": "node-modules", "name": "Node packages", "on_by_default": true } }
+```
+
+- `command` is `clean` or `purge`; `id` is the cleanup rule or the purge kind. `on_by_default` is `false` for a cleanup rule that only runs with `--include <id>`.
+- **`covered_by` means the location is covered, not that the entry would be removed.** Age limits, a running app, project activity and the keep list are only worked out by a preview. Follow a mark with `dkit clean --dry-run --json` (adding `--include <id>` when `on_by_default` is `false`) or `dkit purge <folder> --dry-run --json` on the folder that holds the project, and go by what that lists.
+- An entry without the field is covered by neither. Only the entry itself is judged, not what is inside it.
 
 All sizes are in bytes. Field names may still change before version 1.0.

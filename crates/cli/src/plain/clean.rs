@@ -641,6 +641,7 @@ mod tests {
             available_bytes: 100 * GB,
             used_bytes: 800 * GB,
             removable: false,
+            io: None,
         };
         let context = Context {
             disk: Some(&disk),

@@ -133,8 +133,11 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "status",
         title: "System status",
-        description: "CPU load, memory, disks, network speed and the busiest processes right \
-                      now. Read-only.",
+        description: "CPU load, memory, disks and how busy they are, network speed, battery, \
+                      temperatures and the busiest processes right now. Read-only. `battery` \
+                      and `disk_io` are null and `temperatures` is empty when the system does \
+                      not report them: say the reading is not available, never that it is zero. \
+                      They are readings, not a verdict on the machine's health.",
         properties: r#"{"top":{"type":"integer","minimum":0,"maximum":50,
             "description":"How many processes to list. Default 5."}}"#,
         required: &[],
@@ -159,7 +162,11 @@ const TOOLS: &[Tool] = &[
         description: "What is using space directly inside one folder, largest first, and the \
                       largest files anywhere under it. Read-only. Call it again on a large \
                       entry to look deeper. Sizes nest, so do not add entries from different \
-                      calls together.",
+                      calls together. An entry with `covered_by` is one a cleanup rule \
+                      (command clean) or a purge kind (command purge) covers. That is not a \
+                      promise it would be removed: follow it with clean_preview (naming the \
+                      rule in `include` when on_by_default is false) or purge_preview on the \
+                      folder that holds the project, and go by what the preview lists.",
         properties: r#"{"path":{"type":"string",
             "description":"Folder to measure: a full path, or one starting with ~/."},
             "limit":{"type":"integer","minimum":1,"maximum":200,
@@ -204,7 +211,11 @@ const TOOLS: &[Tool] = &[
                       listed as active. Returns a plan_token for `purge`. Show the person which \
                       projects are affected: they will have to install or build again. Without \
                       `paths` it looks in the folders the person saved with \
-                      `dkit purge folders`; that list is theirs and cannot be changed from here.",
+                      `dkit purge folders`; that list is theirs and cannot be changed from here. \
+                      A folder a cloud service keeps in sync (iCloud Drive, Dropbox, OneDrive \
+                      and the like) is never looked in: it is listed under left_alone with \
+                      synced_by, and naming one in `paths` is refused. There is no way round \
+                      that; tell the person why instead.",
         properties: r#"{"paths":{"type":"array","items":{"type":"string"},"minItems":1,
             "description":"Folders to look in, inside the home folder: full paths, or starting with ~/. Leave out to use the folders the person has saved."},
             "min_age_days":{"type":"integer","minimum":0,
@@ -233,7 +244,9 @@ const TOOLS: &[Tool] = &[
                       well as its name. Changes nothing. Only files that arrived at least \
                       min_age_days ago are selected; the rest are listed as recent. Returns a \
                       plan_token for `installers`. Show the person the files: each would have \
-                      to be downloaded again.",
+                      to be downloaded again. A Desktop or Downloads folder that a cloud \
+                      service keeps in sync is not looked in; it is listed under left_alone \
+                      with synced_by.",
         properties: r#"{"min_age_days":{"type":"integer","minimum":0,
             "description":"Only select installers that arrived at least this long ago. Default 7. 0 selects everything found."},
             "exclude":{"type":"array","items":{"type":"string"},
@@ -266,7 +279,8 @@ const TOOLS: &[Tool] = &[
         name: "uninstall_preview",
         title: "Preview uninstalling an app",
         description: "What removing one app would take: the app itself and the settings, \
-                      data and caches filed under its identifier. Changes nothing. Returns a \
+                      data and caches filed under its identifier. Changes nothing. One app per \
+                      preview: for several, preview and uninstall each in turn. Returns a \
                       plan_token for `uninstall`. Tell the person that their settings and data \
                       in that app go too. Items found only by the app's name are listed but \
                       never removed. macOS only.",
@@ -541,7 +555,8 @@ fn analyze_folder(args: &Args, env: &Env) -> Result<Value> {
     let path = full_path(args.text("path")?, env)?;
     let limit = args.number("limit")?.unwrap_or(20) as usize;
     let top_files = args.number("top_files")?.unwrap_or(10) as usize;
-    let report = analyze::scan(&path, &analyze::Options { top_files })?;
+    let mut report = analyze::scan(&path, &analyze::Options { top_files })?;
+    analyze::Marker::new(env).mark(&mut report);
     let omitted = report.entries.len().saturating_sub(limit);
     let mut value = serde_json::to_value(&report)?;
     value["total"] = json!(format::bytes(report.total_bytes));

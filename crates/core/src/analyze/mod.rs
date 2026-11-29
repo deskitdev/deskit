@@ -9,8 +9,10 @@ use jwalk::{Parallelism, WalkDir};
 use serde::Serialize;
 
 mod live;
+mod marks;
 
 pub use live::{Folder, Listing, Live, Row, list};
+pub use marks::{Command, Covered, Marker};
 
 use crate::fsutil::{disk_size, first_sighting};
 use crate::{Error, Result};
@@ -51,6 +53,11 @@ pub struct Entry {
     pub is_dir: bool,
     /// Files contained in this entry (1 for a plain file).
     pub file_count: u64,
+    /// The cleanup rule or purge kind that covers this entry, once a
+    /// [`Marker`] has looked. Covered is not the same as "would be removed
+    /// now": the command's own preview says that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub covered_by: Option<Covered>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,6 +166,7 @@ pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -
                 bytes: 0,
                 is_dir: false,
                 file_count: 0,
+                covered_by: None,
             });
         if item.depth == 1 {
             child.is_dir = is_dir;

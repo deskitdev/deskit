@@ -51,6 +51,11 @@ impl Home {
             .env("APPDATA", self.path.join("AppData/Roaming"))
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CACHE_HOME")
+            // Where a sync client on the machine running the tests says its
+            // folder is has no place in a home made for a test.
+            .env_remove("OneDrive")
+            .env_remove("OneDriveConsumer")
+            .env_remove("OneDriveCommercial")
             // Always a folder of the test's own, so no test can list or
             // touch the apps really installed on this machine.
             .env("DESKIT_APPLICATIONS_DIR", self.path.join("Apps"))
@@ -2303,4 +2308,351 @@ fn an_assistant_can_use_the_saved_folders_but_not_change_them() {
     }
     let list = home.json(&["purge", "folders", "--json"]);
     assert_eq!(list["paths"].as_array().unwrap().len(), 1);
+}
+
+/// Marks `folder` (Desktop or Documents) as held by iCloud Drive, the way
+/// the system does.
+fn icloud_holds(home: &Home, folder: &str) {
+    let drive = home
+        .path
+        .join("Library")
+        .join("Mobile Documents")
+        .join("com~apple~CloudDocs");
+    fs::create_dir_all(drive.join(folder)).unwrap();
+}
+
+#[test]
+fn purge_leaves_folders_a_cloud_service_keeps_in_sync() {
+    use serde_json::json;
+
+    let home = Home::new();
+    node_project(&home, "code/shop");
+    node_project(&home, "Dropbox/site");
+    node_project(&home, "Dropbox-notes/site");
+    node_project(&home, "Documents/work/api");
+    icloud_holds(&home, "Documents");
+
+    let preview = home.json(&["purge", "--dry-run", "--min-age", "0", "--json"]);
+    assert_eq!(found_in(&preview), ["shop", "site"], "{preview:#}");
+    let left: Vec<(String, &str)> = preview["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|skipped| {
+            let path = Path::new(skipped["path"].as_str().unwrap());
+            (
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                skipped["synced_by"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        left,
+        [
+            ("Documents".to_string(), "iCloud Drive"),
+            ("Dropbox".to_string(), "Dropbox")
+        ]
+    );
+    assert_eq!(
+        preview["skipped"][1]["reason"],
+        "kept in sync by Dropbox, so it was not looked in"
+    );
+    let text = home.ok(&["purge", "--dry-run", "--min-age", "0"]);
+    assert!(
+        text.contains("Synced folders, left alone")
+            && text.contains("~/Documents  iCloud Drive")
+            && text.contains("~/Dropbox  Dropbox"),
+        "{text}"
+    );
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+
+    // Named outright, such a folder is refused with the reason, whether as
+    // a place to look or as one to save.
+    for args in [
+        ["purge", "Dropbox/site", "--dry-run"].as_slice(),
+        &["purge", "Documents", "--yes"],
+        &["purge", "code", "Dropbox", "--yes", "--min-age", "0"],
+        &["purge", "folders", "add", "Documents/work"],
+    ] {
+        let error = home.fails(args);
+        assert!(
+            error.contains("is kept in sync by") && error.contains("other devices"),
+            "{args:?}: {error}"
+        );
+    }
+    assert!(home.exists("code/shop/node_modules"));
+
+    // A real run takes what is outside them and nothing else.
+    let done = home.json(&["purge", "--yes", "--min-age", "0", "--json"]);
+    assert_eq!(done["moved_count"], 2, "{done:#}");
+    assert!(!home.exists("code/shop/node_modules"));
+    assert!(!home.exists("Dropbox-notes/site/node_modules"));
+    assert!(home.exists("Dropbox/site/node_modules/pkg/index.js"));
+    assert!(home.exists("Documents/work/api/node_modules/pkg/index.js"));
+
+    // An assistant is told the same, and is refused the same way.
+    home.ok(&["undo"]);
+    let call = |id: u64, name: &str, arguments: Value| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        })
+    };
+    let replies = home.mcp(&[
+        call(
+            1,
+            "purge_preview",
+            json!({ "paths": ["~"], "min_age_days": 0 }),
+        ),
+        call(2, "purge_preview", json!({ "paths": ["~/Dropbox/site"] })),
+    ]);
+    let preview = &replies[0]["result"]["structuredContent"];
+    assert_eq!(preview["selected"]["count"], 2, "{preview:#}");
+    assert_eq!(preview["left_alone"][0]["synced_by"], "iCloud Drive");
+    assert_eq!(preview["left_alone"][1]["synced_by"], "Dropbox");
+    assert_eq!(replies[1]["result"]["isError"], true);
+    assert!(
+        replies[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("kept in sync by Dropbox"),
+        "{:#}",
+        replies[1]
+    );
+}
+
+#[test]
+fn installers_leaves_a_desktop_that_a_cloud_service_keeps_in_sync() {
+    use serde_json::json;
+
+    let home = Home::new();
+    disk_image(&home, "Downloads/Editor.dmg");
+    package(&home, "Desktop/tool.pkg");
+    icloud_holds(&home, "Desktop");
+
+    let preview = home.json(&["installers", "--dry-run", "--min-age", "0", "--json"]);
+    assert_eq!(preview["item_count"], 1, "{preview:#}");
+    assert_eq!(preview["folders"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["skipped"][0]["synced_by"], "iCloud Drive");
+    assert_eq!(
+        preview["skipped"][0]["reason"],
+        "is kept in sync by iCloud Drive, so it was not looked in"
+    );
+    let text = home.ok(&["installers", "--dry-run", "--min-age", "0"]);
+    assert!(
+        text.contains("Synced folders, left alone") && text.contains("~/Desktop  iCloud Drive"),
+        "{text}"
+    );
+
+    let done = home.json(&["installers", "--yes", "--min-age", "0", "--json"]);
+    assert_eq!(done["moved_count"], 1, "{done:#}");
+    assert!(!home.exists("Downloads/Editor.dmg") && home.exists("Desktop/tool.pkg"));
+
+    let replies = home.mcp(&[json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "installers_preview", "arguments": { "min_age_days": 0 } },
+    })]);
+    let preview = &replies[0]["result"]["structuredContent"];
+    assert_eq!(preview["selected"]["count"], 0, "{preview:#}");
+    assert_eq!(preview["left_alone"][0]["synced_by"], "iCloud Drive");
+}
+
+/// A fake app in the test's own applications folder.
+#[cfg(target_os = "macos")]
+fn fake_app(home: &Home, name: &str, id: &str) {
+    home.file(&format!("Apps/{name}.app/Contents/MacOS/{name}"), 40_000);
+    fs::write(
+        home.path
+            .join(format!("Apps/{name}.app/Contents/Info.plist")),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{id}</string>
+</dict></plist>"#
+        ),
+    )
+    .unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn uninstall_takes_several_apps_in_one_run_or_none_of_them() {
+    let home = Home::new();
+    fake_app(&home, "Chat", "com.example.chat");
+    fake_app(&home, "Notes Pro", "org.sample.notes");
+    fake_app(&home, "Clock", "com.apple.clock");
+    home.file("Library/Preferences/com.example.chat.plist", 10);
+    home.file("Library/Caches/com.example.chat/blob", 10_000);
+    home.file("Library/Preferences/org.sample.notes.plist", 10);
+    home.file("Library/Preferences/com.example.other.plist", 10);
+    let untouched = || {
+        home.exists("Apps/Chat.app")
+            && home.exists("Apps/Notes Pro.app")
+            && home.exists("Library/Preferences/com.example.chat.plist")
+            && home.exists("Library/Preferences/org.sample.notes.plist")
+            && !home.exists("Library/Application Support/Deskit/runs")
+    };
+
+    let preview = home.json(&[
+        "uninstall",
+        "chat",
+        "org.sample.notes",
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["item_count"], 5, "{preview:#}");
+    let plans = preview["apps"].as_array().unwrap();
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[0]["app"]["name"], "Chat");
+    assert_eq!(plans[1]["app"]["bundle_id"], "org.sample.notes");
+    assert_eq!(
+        (&plans[0]["item_count"], &plans[1]["item_count"]),
+        (&3.into(), &2.into())
+    );
+    assert_eq!(
+        preview["total_bytes"].as_u64().unwrap(),
+        plans[0]["total_bytes"].as_u64().unwrap() + plans[1]["total_bytes"].as_u64().unwrap()
+    );
+    let text = home.ok(&["uninstall", "Chat", "Notes Pro", "--dry-run"]);
+    assert!(
+        text.contains("Chat · com.example.chat")
+            && text.contains("Notes Pro · org.sample.notes")
+            && text.contains("5 items in 2 apps"),
+        "{text}"
+    );
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+    // One app named keeps the shape it has always had.
+    let one = home.json(&["uninstall", "chat", "--dry-run", "--json"]);
+    assert!(
+        one.get("apps").is_none() && one["app"]["name"] == "Chat",
+        "{one:#}"
+    );
+    assert!(untouched(), "a preview must change nothing");
+
+    // Any one that cannot be found, told apart or removed stops them all.
+    let missing = home.fails(&["uninstall", "chat", "nope", "Notes Pro", "--yes"]);
+    assert!(missing.contains("no app named `nope`"), "{missing}");
+    let two = home.fails(&["uninstall", "nope", "chat", "neither", "--yes"]);
+    assert!(two.contains("`nope`") && two.contains("`neither`"), "{two}");
+    let blocked = home.fails(&["uninstall", "chat", "Clock", "Notes Pro", "--yes"]);
+    assert!(
+        blocked.contains("Clock cannot be removed: it is part of macOS.")
+            && blocked.contains("Nothing was changed."),
+        "{blocked}"
+    );
+    let preview = home.ok(&["uninstall", "chat", "Clock", "--dry-run"]);
+    assert!(
+        preview.contains("Nothing would be removed: Clock cannot be"),
+        "{preview}"
+    );
+    let unasked = home.fails(&["uninstall", "chat", "Notes Pro"]);
+    assert!(
+        unasked.contains("dkit uninstall Chat \"Notes Pro\" --yes"),
+        "{unasked}"
+    );
+    assert!(untouched());
+
+    // Both go in one run, and one undo brings both back.
+    let done = home.json(&["uninstall", "chat", "Notes Pro", "--yes", "--json"]);
+    assert_eq!(done["moved_count"], 5, "{done:#}");
+    assert_eq!(
+        (&done["held_count"], &done["freed_count"]),
+        (&4.into(), &1.into())
+    );
+    assert!(!home.exists("Apps/Chat.app") && !home.exists("Apps/Notes Pro.app"));
+    assert!(!home.exists("Library/Preferences/org.sample.notes.plist"));
+    assert!(home.exists("Library/Preferences/com.example.other.plist"));
+    assert!(home.exists("Apps/Clock.app"));
+    let history = home.json(&["history", "--json"]);
+    assert_eq!(history.as_array().unwrap().len(), 1, "{history:#}");
+    let report = home.ok(&["history", done["run_id"].as_str().unwrap()]);
+    assert!(
+        report.contains("Chat.app") && report.contains("Notes Pro.app"),
+        "{report}"
+    );
+
+    assert_eq!(home.json(&["undo", "--json"])["restored_count"], 4);
+    assert!(home.exists("Apps/Chat.app/Contents/Info.plist"));
+    assert!(home.exists("Apps/Notes Pro.app/Contents/Info.plist"));
+    assert!(home.exists("Library/Preferences/org.sample.notes.plist"));
+}
+
+#[test]
+fn analyze_marks_what_purge_covers_for_people_scripts_and_assistants() {
+    use serde_json::json;
+
+    let home = Home::new();
+    node_project(&home, "code/web");
+    home.file("code/web/src/main.js", 100);
+    // The right name with nothing to prove it, and a synced project.
+    home.file("code/notes/node_modules/readme.txt", 10);
+    node_project(&home, "Dropbox/site");
+
+    let report = home.json(&["analyze", "code/web", "--json"]);
+    let marks: Vec<(&str, &Value)> = report["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (entry["name"].as_str().unwrap(), &entry["covered_by"]))
+        .collect();
+    let of = |name: &str| marks.iter().find(|(n, _)| *n == name).unwrap().1;
+    assert_eq!(
+        of("node_modules"),
+        &json!({
+            "command": "purge", "id": "node-modules",
+            "name": "Node packages", "on_by_default": true,
+        })
+    );
+    assert!(
+        of("src").is_null() && of("package.json").is_null(),
+        "{report:#}"
+    );
+    for unmarked in ["code/notes", "Dropbox/site"] {
+        let report = home.json(&["analyze", unmarked, "--json"]);
+        let entries = report["entries"].as_array().unwrap();
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.get("covered_by").is_none()),
+            "{report:#}"
+        );
+    }
+
+    let text = home.ok(&["analyze", "code/web"]);
+    let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains("node_modules/  purge: node-modules")
+            && said.contains("does not mean they would be removed now")
+            && said.contains("`dkit purge <folder> --dry-run` shows that."),
+        "{text}"
+    );
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+    assert!(!home.ok(&["analyze", "code/notes"]).contains("Marked"));
+
+    // The command it points at agrees.
+    let preview = home.json(&["purge", "code", "--dry-run", "--min-age", "0", "--json"]);
+    assert_eq!(found_in(&preview), ["web"]);
+
+    let replies = home.mcp(&[json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "analyze", "arguments": { "path": "~/code/web" } },
+    })]);
+    let entries = replies[0]["result"]["structuredContent"]["entries"]
+        .as_array()
+        .unwrap();
+    let marked: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry["covered_by"]["command"] == "purge")
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(marked, ["node_modules"]);
+    // Looking changed nothing.
+    assert!(home.exists("code/web/node_modules/pkg/index.js"));
 }

@@ -278,6 +278,35 @@ pub fn size_row(
     );
 }
 
+/// The folders a preview did not look in because a cloud service keeps them
+/// in sync, each with its service, and one line saying why that matters.
+pub fn synced_section<'a>(
+    o: &mut String,
+    folders: impl Iterator<Item = (&'a Path, &'a str)>,
+    home: &Path,
+    style: Style,
+) {
+    let room = style.width.saturating_sub(4);
+    let mut any = false;
+    for (path, service) in folders {
+        if !any {
+            let _ = writeln!(o, "  {}", style.bold("Synced folders, left alone"));
+            any = true;
+        }
+        let note = format!("  {service}");
+        let shown = squeeze(&tilde(path, home), room.saturating_sub(columns(&note)));
+        let _ = writeln!(o, "  {shown}{}", style.dim(&note));
+    }
+    if any {
+        let why = "Not looked in: removing something from a synced folder removes it from \
+                   your other devices too.";
+        for line in wrap(why, room) {
+            let _ = writeln!(o, "  {}", style.dim(&line));
+        }
+        let _ = writeln!(o);
+    }
+}
+
 /// The line that stands in for rows a preview did not list.
 pub fn more_line(o: &mut String, count: usize, bytes: u64, style: Style) {
     if count > 0 {

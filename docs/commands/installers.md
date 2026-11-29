@@ -11,6 +11,8 @@ It looks at the top of two folders, `~/Downloads` and `~/Desktop`, and nowhere e
 
 On macOS, the first time a terminal reads Downloads or Desktop the system may ask whether to allow it. If you say no, the report lists the folder under "Could not look inside".
 
+If your Desktop or Downloads folder is **kept in sync by a cloud service**, it is not looked in at all. Taking a file out of it would remove the file from your other devices too, and listing it can make the service download files that are not on this disk. The commonest case is macOS with iCloud's "Desktop & Documents Folders" on: Downloads is still looked in, the Desktop is not. The report says so under "Synced folders, left alone"; with `--json` the folder is in `skipped` with a `synced_by` field. There is no option to override this. [Purge](purge.md#folders-a-cloud-service-keeps-in-sync) lists what counts as synced.
+
 ## What counts as an installer
 
 A name alone is never enough. The file's name has to end like a known kind of installer, and its content has to prove it is one:
@@ -66,6 +68,7 @@ These limits are built into the program:
 
 - **Only the top of `~/Downloads` and `~/Desktop`.** Never a file in a folder inside them, and never Documents or anywhere else.
 - **Only ordinary files.** Never a folder, even one named `Something.mpkg`, and never a symbolic link. If Downloads or Desktop is itself a link, it is not looked in.
+- **Never from a folder a cloud service keeps in sync.** A synced Desktop or Downloads is not listed, and a file in one is refused again at the moment of moving, before its content is read.
 - **Never by name alone.** A file with the right ending and the wrong content is left alone, and reported as such with `--json`.
 - **Never by content alone.** A disk image named `backup.bin` is not touched.
 - **Never `.exe`, `.AppImage`, `.iso` or `.zip`.** A Windows installer cannot be told from a program you keep, an AppImage is the app itself, and the other two can hold anything.
@@ -81,6 +84,7 @@ Everything else in those folders is none of this command's business. Your other 
 - A disk image that is still mounted is not detected as such.
 - A read/write disk image has no trailer and is not recognised. Images made for handing out apps are compressed or read-only, and those are.
 - A `.pkg`, `.deb`, `.rpm` or `.msi` is recognised from its first bytes, so one that is still downloading under its final name can pass. It will be new, so it is not selected unless you pass `--min-age 0`.
-- Downloads and Desktop are looked for under those names in your home folder. If your system keeps them elsewhere or under a translated name, they are not found.
+- Downloads and Desktop are looked for under those names in your home folder. If your system keeps them elsewhere or under a translated name, they are not found. That includes a Desktop that OneDrive has moved into its own folder on Windows: it is not looked in, which is also what a synced folder calls for.
+- A synced folder is recognised by where it is, as [purge](purge.md#folders-a-cloud-service-keeps-in-sync) describes. A sync client set up to mirror Downloads in some other way is not recognised.
 - Where the system does not record when a file was created (some Linux setups), only the time it last changed is used.
 - Only macOS has been run on a real machine. The Linux and Windows file types were checked against real files of each type, on macOS.

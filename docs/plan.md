@@ -15,13 +15,13 @@ What Deskit does today and what comes next. Order may change; there are no dates
 
 | Feature | Notes |
 |---|---|
-| [System status](commands/status.md) | Live dashboard, plain and JSON snapshots, a stream of JSON lines with `--watch` |
-| [Disk analyzer](commands/analyze.md) | Interactive explorer, largest files, plain and JSON reports |
+| [System status](commands/status.md) | Live dashboard, plain and JSON snapshots, a stream of JSON lines with `--watch`. Battery, temperatures and disk activity where the system reports them (no battery on Windows yet) |
+| [Disk analyzer](commands/analyze.md) | Interactive explorer, largest files, plain and JSON reports. Marks what clean or purge covers |
 | [Clean](commands/clean.md) | Preview, review list, undo for 7 days |
 | [Keep list](commands/keep.md) | Your own list of what clean and purge must never remove |
-| [Purge](commands/purge.md) | Build folders of idle projects: preview, review list, undo; folders to look in can be saved |
-| [Uninstall](commands/uninstall.md) | macOS: an app with what it left behind, found by its identifier; undo |
-| [Installers](commands/installers.md) | Installer files in Downloads and Desktop, recognised by content as well as name: preview, review list, always held for undo |
+| [Purge](commands/purge.md) | Build folders of idle projects: preview, review list, undo; folders to look in can be saved. Folders a cloud service keeps in sync are left alone |
+| [Uninstall](commands/uninstall.md) | macOS: an app with what it left behind, found by its identifier; several apps in one run; undo |
+| [Installers](commands/installers.md) | Installer files in Downloads and Desktop, recognised by content as well as name: preview, review list, always held for undo. A synced Desktop or Downloads is not looked in |
 | [Doctor](commands/doctor.md) | A report that changes nothing: disk nearly full, and on macOS startup items whose program is gone, damaged settings files, snapshots, log size, disk health |
 | [Undo, history and release](commands/undo.md) | Put back a whole run or chosen items, list runs, free held space |
 | [Completion](commands/completion.md) | Tab-completion scripts for bash, zsh, fish, PowerShell and elvish |
@@ -43,7 +43,7 @@ What Deskit does today and what comes next. Order may change; there are no dates
 | Feature | What it will do |
 |---|---|
 | More to clean | Leftovers of removed apps, duplicate files |
-| More to monitor | Temperatures, fans, battery health, alerts |
+| More to monitor | Fans, the battery on Windows, alerts |
 | Windows and Linux | Verification on real machines, then platform-specific rules |
 
 ## Not planned

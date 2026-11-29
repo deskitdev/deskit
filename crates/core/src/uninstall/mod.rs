@@ -11,6 +11,11 @@
 //! name carries the app's identifier. Anything found by the app's display
 //! name alone is shown but never selected, because names collide.
 //!
+//! Several apps can be removed in one go ([`plan_several`]). Each is planned
+//! exactly as it would be alone, with every other installed app counted as
+//! installed, the ones leaving with it included. So nothing is attributed to
+//! one app more loosely because another is going too.
+//!
 //! [`list`] and [`plan`] only read. [`execute`] checks every item again at
 //! the moment it is moved and hands it to the same holding store a clean
 //! uses, so one undo brings back the app together with its data.
@@ -268,6 +273,142 @@ pub fn find(query: &str, apps: &[App]) -> Result<App> {
                 .collect::<Vec<_>>()
                 .join(", "),
         )),
+    }
+}
+
+/// Finds the app each of `queries` means, as [`find`] does, in the order
+/// given. An app named twice, by its name and its path say, is taken once.
+///
+/// Every query has to lead to exactly one app. If any does not, nothing is
+/// returned and the error says which, all of them at once.
+pub fn find_all(queries: &[String], apps: &[App]) -> Result<Vec<App>> {
+    let mut found: Vec<App> = Vec::new();
+    let mut problems: Vec<Error> = Vec::new();
+    for query in queries {
+        match find(query, apps) {
+            Ok(app) if found.iter().any(|known| known.path == app.path) => {}
+            Ok(app) => found.push(app),
+            Err(error) => problems.push(error),
+        }
+    }
+    if problems.len() > 1 {
+        let all: Vec<String> = problems.iter().map(Error::to_string).collect();
+        return Err(Error::Apps(all.join("; ")));
+    }
+    match problems.pop() {
+        Some(error) => Err(error),
+        None => Ok(found),
+    }
+}
+
+/// What removing several apps in one go would take.
+#[derive(Debug, Clone, Serialize)]
+pub struct Several {
+    /// Space the selected items of every app take together.
+    pub total_bytes: u64,
+    /// Number of selected items across every app.
+    pub item_count: u64,
+    /// One plan per app, in the order the apps were named.
+    pub apps: Vec<Plan>,
+}
+
+/// Plans the removal of each of `chosen`, each exactly as [`plan`] would on
+/// its own. `all` is every installed app, the chosen ones among them: an
+/// entry that could belong to another app is not attributed to this one
+/// just because that other app is being removed as well.
+pub fn plan_several(chosen: &[App], all: &[App], env: &Env) -> Several {
+    let mut plans: Vec<Plan> = chosen.iter().map(|app| plan(app, all, env)).collect();
+
+    // An entry two different apps both lay claim to belongs to neither for
+    // certain, so it stays. The rules above should never produce one; this
+    // holds even if they are loosened by mistake.
+    let mut owners: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    for plan in &plans {
+        for item in plan.items.iter().filter(|item| item.selected) {
+            let ids = owners.entry(item.path.clone()).or_default();
+            if !ids.contains(&plan.app.bundle_id) {
+                ids.push(plan.app.bundle_id.clone());
+            }
+        }
+    }
+    // Two copies of one app share their data, which is listed under both.
+    // It is counted, and taken, once: under the copy named last, since it
+    // can only go when no copy is left.
+    let last_of: HashMap<&str, usize> = plans
+        .iter()
+        .enumerate()
+        .map(|(index, plan)| (plan.app.bundle_id.as_str(), index))
+        .collect();
+    let last_of: Vec<bool> = plans
+        .iter()
+        .enumerate()
+        .map(|(index, plan)| last_of[plan.app.bundle_id.as_str()] == index)
+        .collect();
+    for (plan, last) in plans.iter_mut().zip(last_of) {
+        let (mut bytes, mut count) = (0, 0);
+        for item in &mut plan.items {
+            let contested = owners.get(&item.path).is_some_and(|ids| ids.len() > 1);
+            let repeated = item.matched != Match::App && !last;
+            if item.selected && (contested || repeated) {
+                log::debug!(
+                    "uninstall: {} left out of {}: {}",
+                    item.path.display(),
+                    plan.app.name,
+                    if contested {
+                        "two apps being removed both match it"
+                    } else {
+                        "listed under another copy of the same app"
+                    }
+                );
+                item.selected = false;
+            }
+            if item.selected {
+                bytes += item.bytes;
+                count += 1;
+            }
+        }
+        (plan.total_bytes, plan.item_count) = (bytes, count);
+    }
+
+    Several {
+        total_bytes: plans.iter().map(|plan| plan.total_bytes).sum(),
+        item_count: plans.iter().map(|plan| plan.item_count).sum(),
+        apps: plans,
+    }
+}
+
+impl Several {
+    /// The selected items of every app, ready to hand to [`execute`]: every
+    /// app bundle first, then what the apps left behind. An app's data only
+    /// goes once the app has, and with two copies of one app that means
+    /// once both have.
+    pub fn selected_targets(&self) -> Vec<Target> {
+        let of = |bundles: bool| {
+            self.apps.iter().flat_map(move |plan| {
+                plan.items
+                    .iter()
+                    .filter(move |item| item.selected && (item.matched == Match::App) == bundles)
+                    .map(|item| item.target(&plan.app))
+            })
+        };
+        of(true).chain(of(false)).collect()
+    }
+
+    /// Bytes of the selected items that `hold` would free at once, and
+    /// bytes it would keep for undo.
+    pub fn split(&self, hold: Hold) -> (u64, u64) {
+        self.apps
+            .iter()
+            .map(|plan| plan.split(hold))
+            .fold((0, 0), |sum, part| (sum.0 + part.0, sum.1 + part.1))
+    }
+
+    /// The apps among these that cannot be removed, each with the reason.
+    pub fn blocked(&self) -> Vec<(&App, &str)> {
+        self.apps
+            .iter()
+            .filter_map(|plan| Some((&plan.app, plan.app.blocked.as_deref()?)))
+            .collect()
     }
 }
 
@@ -980,6 +1121,312 @@ mod tests {
         assert_eq!(outcome.moved_count, 2);
         assert!(!chat.exists() && !chat_settings.exists());
         assert!(mail_settings.exists() && unrelated.exists());
+    }
+
+    #[test]
+    fn several_apps_are_each_found_or_none_are() {
+        let home = Home::new();
+        let chat = home.app("SystemApps", "Chat", "com.example.chat");
+        home.app("Applications", "Chat", "org.other.chat");
+        home.app("SystemApps", "Notes", "org.sample.Notes");
+        home.app("SystemApps", "Mail", "com.example.mail");
+        let apps = home.apps();
+        let queries =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|q| q.to_string()).collect() };
+
+        let found = find_all(&queries(&["notes", "com.example.chat", "Mail.app"]), &apps).unwrap();
+        let names: Vec<&str> = found.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["Notes", "Chat", "Mail"]);
+        assert_eq!(found[1].path, chat);
+        // The same app named three ways is one app.
+        let chat_path = chat.to_string_lossy().into_owned();
+        let once = find_all(
+            &queries(&["com.example.chat", &chat_path, "Notes", "notes"]),
+            &apps,
+        );
+        assert_eq!(once.unwrap().len(), 2);
+        assert!(find_all(&[], &apps).unwrap().is_empty());
+
+        // One that cannot be found or told apart stops all of them.
+        assert!(matches!(
+            find_all(&queries(&["notes", "nothing"]), &apps),
+            Err(Error::NoSuchApp(name)) if name == "nothing"
+        ));
+        assert!(matches!(
+            find_all(&queries(&["chat", "notes"]), &apps),
+            Err(Error::SeveralApps(..))
+        ));
+        let both = find_all(&queries(&["nothing", "notes", "chat"]), &apps).unwrap_err();
+        let text = both.to_string();
+        assert!(matches!(both, Error::Apps(_)));
+        assert!(
+            text.contains("no app named `nothing`")
+                && text.contains("`chat` matches more than one"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn several_apps_are_planned_each_as_it_would_be_alone() {
+        let home = Home::new();
+        // One identifier is the start of the other.
+        let suite = home.app("SystemApps", "Suite", "com.example.suite");
+        let editor = home.app("SystemApps", "Editor", "com.example.suite.editor");
+        let notes = home.app("SystemApps", "Notes", "org.sample.notes");
+        home.app("SystemApps", "Mail", "com.example.mail");
+        for (path, len) in [
+            ("Library/Preferences/com.example.suite.plist", 100),
+            ("Library/Caches/com.example.suite/data", 9_000),
+            ("Library/Containers/com.example.suite.helper/x", 10),
+            ("Library/Preferences/com.example.suite.editor.plist", 200),
+            (
+                "Library/Application Support/com.example.suite.editor.agent/x",
+                10,
+            ),
+            ("Library/Application Support/Suite/projects.db", 500),
+            ("Library/Preferences/org.sample.notes.plist", 300),
+            ("Library/Preferences/com.example.mail.plist", 10),
+            ("Library/Preferences/com.example.suiteplus.plist", 10),
+        ] {
+            home.file(path, len);
+        }
+        let apps = home.apps();
+        let env = home.env();
+        let named = ["Suite".to_string(), "Editor".into(), "Notes".into()];
+        let chosen = find_all(&named, &apps).unwrap();
+
+        let several = plan_several(&chosen, &apps, &env);
+
+        // The same items, selected the same way, as three separate plans.
+        for (together, app) in several.apps.iter().zip(&chosen) {
+            let alone = plan(app, &apps, &env);
+            let seen = |plan: &Plan| -> Vec<(PathBuf, Match, bool)> {
+                plan.items
+                    .iter()
+                    .map(|item| (item.path.clone(), item.matched, item.selected))
+                    .collect()
+            };
+            assert_eq!(seen(together), seen(&alone), "{}", app.name);
+            assert_eq!(together.total_bytes, alone.total_bytes);
+        }
+        let selected = |plan: &Plan| -> Vec<String> {
+            let mut paths: Vec<String> = plan
+                .items
+                .iter()
+                .filter(|item| item.selected)
+                .map(|item| relative(&home, &item.path))
+                .collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(
+            selected(&several.apps[0]),
+            [
+                "Library/Caches/com.example.suite",
+                "Library/Containers/com.example.suite.helper",
+                "Library/Preferences/com.example.suite.plist",
+                "SystemApps/Suite.app",
+            ]
+        );
+        // What is named `com.example.suite.editor…` could be either app's,
+        // so alone neither takes it. Going together does not change that.
+        assert_eq!(selected(&several.apps[1]), ["SystemApps/Editor.app"]);
+        assert_eq!(
+            selected(&several.apps[2]),
+            [
+                "Library/Preferences/org.sample.notes.plist",
+                "SystemApps/Notes.app"
+            ]
+        );
+        assert_eq!(several.item_count, 7);
+        assert_eq!(
+            several.total_bytes,
+            several
+                .apps
+                .iter()
+                .map(|plan| plan.total_bytes)
+                .sum::<u64>()
+        );
+        let (freed, held) = several.split(Hold::Costly);
+        assert_eq!(freed + held, several.total_bytes);
+        assert!(several.blocked().is_empty());
+
+        // Every bundle leads, each item under its own app's identifier.
+        let targets = several.selected_targets();
+        assert_eq!(targets.len(), 7);
+        let bundles: Vec<&PathBuf> = targets[..3].iter().map(|t| &t.path).collect();
+        assert_eq!(bundles, [&suite, &editor, &notes]);
+        assert_eq!(targets[1].rule_id, "com.example.suite.editor");
+        assert_eq!(targets[2].rule_id, "org.sample.notes");
+        let ids: Vec<&str> = targets[3..].iter().map(|t| t.rule_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "com.example.suite",
+                "com.example.suite",
+                "com.example.suite",
+                "org.sample.notes"
+            ]
+        );
+
+        // One run holds all three, and one undo brings all three back.
+        let now = SystemTime::now();
+        let outcome = execute(&targets, &env, &store(&home), Hold::Costly, now).unwrap();
+        assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+        assert_eq!((outcome.moved_count, outcome.freed_count), (7, 1));
+        assert!(!suite.exists() && !editor.exists() && !notes.exists());
+        for left in [
+            "Library/Application Support/Suite/projects.db",
+            "Library/Preferences/com.example.suite.editor.plist",
+            "Library/Application Support/com.example.suite.editor.agent/x",
+            "Library/Preferences/com.example.mail.plist",
+            "Library/Preferences/com.example.suiteplus.plist",
+        ] {
+            assert!(home.path.join(left).exists(), "{left}");
+        }
+        assert_eq!(store(&home).history().unwrap().len(), 1);
+
+        let restored = crate::held::restore(None, &env, &store(&home)).unwrap();
+        assert_eq!(restored.restored_count, 6);
+        assert!(restored.kept.is_empty());
+        for back in [&suite, &editor, &notes] {
+            assert!(back.join("Contents/Info.plist").exists());
+        }
+        assert!(
+            home.path
+                .join("Library/Preferences/org.sample.notes.plist")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn removing_two_apps_together_lets_neither_take_what_is_the_others() {
+        let home = Home::new();
+        let suite = home.app("SystemApps", "Suite", "com.example.suite");
+        let editor = home.app("SystemApps", "Editor", "com.example.suite.editor");
+        let notes = home.app("SystemApps", "Notes", "org.sample.notes");
+        let editor_settings = home.file("Library/Preferences/com.example.suite.editor.plist", 10);
+        let editor_agent = home.file(
+            "Library/Application Support/com.example.suite.editor.agent/x",
+            10,
+        );
+        let suite_settings = home.file("Library/Preferences/com.example.suite.plist", 10);
+        let notes_settings = home.file("Library/Preferences/org.sample.notes.plist", 10);
+        let agent = editor_agent.parent().unwrap().to_path_buf();
+        let target = |path: &Path, id: &str| Target {
+            rule_id: id.into(),
+            path: path.to_path_buf(),
+            bytes: 1,
+            is_dir: path.is_dir(),
+            recovery: Recovery::Never,
+        };
+        // All three go, and a caller files entries under an app that is
+        // going too but that they do not belong to.
+        let targets = [
+            target(&suite, "com.example.suite"),
+            target(&editor, "com.example.suite.editor"),
+            target(&notes, "org.sample.notes"),
+            target(&editor_settings, "com.example.suite"),
+            target(&agent, "com.example.suite"),
+            target(&suite_settings, "com.example.suite.editor"),
+            target(&notes_settings, "com.example.suite"),
+        ];
+        let env = home.env();
+        let now = SystemTime::now();
+
+        let outcome = execute(&targets, &env, &store(&home), Hold::Everything, now).unwrap();
+
+        let reasons: Vec<&str> = outcome.failed.iter().map(|f| f.reason.as_str()).collect();
+        assert_eq!(reasons, ["does not carry this app's identifier"; 4]);
+        assert_eq!(outcome.moved_count, 3);
+        for kept in [&editor_settings, &agent, &suite_settings, &notes_settings] {
+            assert!(kept.exists(), "{}", kept.display());
+        }
+
+        // If one of them cannot be moved, its files stay with it and the
+        // others still go with theirs.
+        crate::held::restore(None, &env, &store(&home)).unwrap();
+        let apps = home.apps();
+        let targets = plan_several(&apps, &apps, &env).selected_targets();
+        assert_eq!(targets.len(), 5);
+        let kept = home.env().with_keep([suite.clone()]);
+        let outcome = execute(&targets, &kept, &store(&home), Hold::Everything, now).unwrap();
+        let failed: Vec<(String, &str)> = outcome
+            .failed
+            .iter()
+            .map(|f| (relative(&home, &f.path), f.reason.as_str()))
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                ("SystemApps/Suite.app".to_string(), "on your keep list"),
+                (
+                    "Library/Preferences/com.example.suite.plist".to_string(),
+                    "its app is still installed"
+                ),
+            ]
+        );
+        assert!(!editor.exists() && !notes.exists() && !notes_settings.exists());
+        assert!(suite.exists() && suite_settings.exists());
+    }
+
+    #[test]
+    fn a_blocked_app_among_several_is_named_and_two_copies_share_their_data_once() {
+        let home = Home::new();
+        home.app("SystemApps", "Safari", "com.apple.Safari");
+        let first = home.app("SystemApps", "Chat", "com.example.chat");
+        let second = home.app("Applications", "Chat", "com.example.chat");
+        let settings = home.file("Library/Preferences/com.example.chat.plist", 100);
+        let apps = home.apps();
+        let env = home.env();
+
+        let all = plan_several(&apps, &apps, &env);
+        let blocked: Vec<(&str, &str)> = all
+            .blocked()
+            .iter()
+            .map(|(app, reason)| (app.name.as_str(), *reason))
+            .collect();
+        assert_eq!(blocked, [("Safari", "is part of macOS")]);
+
+        let copies: Vec<App> = apps
+            .iter()
+            .filter(|app| app.name == "Chat")
+            .cloned()
+            .collect();
+        let several = plan_several(&copies, &apps, &env);
+        // Listed under both, counted and taken once.
+        assert!(several.apps.iter().all(|plan| plan.items.len() == 2));
+        assert_eq!(several.item_count, 3);
+        let targets = several.selected_targets();
+        let paths: Vec<&Path> = targets.iter().map(|t| t.path.as_path()).collect();
+        assert_eq!(paths.len(), 3);
+        assert!(paths[..2].contains(&first.as_path()) && paths[..2].contains(&second.as_path()));
+        assert_eq!(paths[2], settings);
+        let outcome = execute(
+            &targets,
+            &env,
+            &store(&home),
+            Hold::Costly,
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+        assert!(!first.exists() && !second.exists() && !settings.exists());
+
+        // One copy alone leaves the settings with the copy that stays.
+        crate::held::restore(None, &env, &store(&home)).unwrap();
+        let one = plan_several(&copies[..1], &apps, &env);
+        let outcome = execute(
+            &one.selected_targets(),
+            &env,
+            &store(&home),
+            Hold::Costly,
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert_eq!(outcome.moved_count, 1);
+        assert_eq!(outcome.failed[0].reason, "its app is still installed");
+        assert!(settings.exists());
     }
 
     #[test]

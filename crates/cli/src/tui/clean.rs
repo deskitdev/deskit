@@ -103,54 +103,64 @@ impl Review {
         }
     }
 
-    /// A review of one app: the app itself, then what it left behind,
-    /// grouped by what it is. Items found by name alone are not offered.
-    pub fn for_uninstall(found: &uninstall::Plan, home: PathBuf, disk: Option<Disk>) -> Self {
+    /// A review of the apps to remove: for each, the app itself, then what
+    /// it left behind, grouped by what it is. Items found by name alone are
+    /// not offered. With several apps each group says whose it is.
+    pub fn for_uninstall(found: &[uninstall::Plan], home: PathBuf, disk: Option<Disk>) -> Self {
         let mut groups: Vec<Group> = Vec::new();
         let mut checked: Vec<Vec<bool>> = Vec::new();
-        let certain = found
-            .items
-            .iter()
-            .filter(|item| item.matched != uninstall::Match::Name);
-        for item in certain {
-            let at = match groups.iter().position(|group| group.name == item.what) {
-                Some(at) => at,
-                None => {
-                    groups.push(Group {
-                        // The app's identifier, which the removal checks
-                        // every item against.
-                        rule_id: found.app.bundle_id.clone(),
-                        name: item.what.to_string(),
-                        description: String::new(),
-                        category: Category::Caches,
-                        recovery: item.recovery,
-                        selected: item.selected,
-                        bytes: 0,
-                        file_count: 0,
-                        items: Vec::new(),
-                        unreadable: Vec::new(),
-                    });
-                    checked.push(Vec::new());
-                    groups.len() - 1
-                }
-            };
-            groups[at].bytes += item.bytes;
-            groups[at].items.push(Item {
-                path: item.path.clone(),
-                bytes: item.bytes,
-                is_dir: item.is_dir,
-                file_count: 0,
-            });
-            checked[at].push(item.selected);
+        for of_app in found {
+            // Groups are never shared between apps: each carries one app's
+            // identifier, which the removal checks every item against.
+            let first = groups.len();
+            let certain = of_app
+                .items
+                .iter()
+                .filter(|item| item.matched != uninstall::Match::Name);
+            for item in certain {
+                let name = match found.len() {
+                    1 => item.what.to_string(),
+                    _ => format!("{} · {}", of_app.app.name, item.what),
+                };
+                let at = match groups[first..].iter().position(|group| group.name == name) {
+                    Some(at) => first + at,
+                    None => {
+                        groups.push(Group {
+                            rule_id: of_app.app.bundle_id.clone(),
+                            name,
+                            description: String::new(),
+                            category: Category::Caches,
+                            recovery: item.recovery,
+                            selected: item.selected,
+                            bytes: 0,
+                            file_count: 0,
+                            items: Vec::new(),
+                            unreadable: Vec::new(),
+                        });
+                        checked.push(Vec::new());
+                        groups.len() - 1
+                    }
+                };
+                groups[at].bytes += item.bytes;
+                groups[at].items.push(Item {
+                    path: item.path.clone(),
+                    bytes: item.bytes,
+                    is_dir: item.is_dir,
+                    file_count: 0,
+                });
+                checked[at].push(item.selected);
+            }
         }
         let plan = Plan {
-            total_bytes: found.total_bytes,
-            item_count: found.item_count,
+            total_bytes: found.iter().map(|of_app| of_app.total_bytes).sum(),
+            item_count: found.iter().map(|of_app| of_app.item_count).sum(),
             groups,
             skipped: Vec::new(),
         };
         let mut review = Self::new(plan, home, disk);
-        // The app leads, as in the preview, rather than the largest group.
+        // Each app leads its own groups, as in the preview, rather than the
+        // largest group leading. The removal relies on that order too: an
+        // app's files only go once the app has.
         review.order = (0..review.plan.groups.len()).collect();
         review.checked = checked;
         review.verb = "Uninstall";
@@ -449,13 +459,13 @@ pub fn run(
     })
 }
 
-/// The same review, over one app and what it left behind.
+/// The same review, over one or more apps and what each left behind.
 pub fn run_uninstall(
-    plan: uninstall::Plan,
+    plans: Vec<uninstall::Plan>,
     home: PathBuf,
     disk: Option<Disk>,
 ) -> Result<Option<Choice>> {
-    review_after(move |_| Ok(Review::for_uninstall(&plan, home, disk)))
+    review_after(move |_| Ok(Review::for_uninstall(&plans, home, disk)))
 }
 
 /// The same review, over the build folders `dkit purge` finds.
@@ -1001,6 +1011,7 @@ mod tests {
             available_bytes: 100 * GB,
             used_bytes: 800 * GB,
             removable: false,
+            io: None,
         });
         assert_eq!(r.split(), (6 * GB, GB));
         let text = render_to_string(110, 20, |frame| draw(frame, &mut r));
@@ -1116,7 +1127,11 @@ mod tests {
             ],
             unreadable: Vec::new(),
         };
-        let mut r = Review::for_uninstall(&plan, PathBuf::from("/home/sam"), None);
+        let mut r = Review::for_uninstall(
+            std::slice::from_ref(&plan),
+            PathBuf::from("/home/sam"),
+            None,
+        );
         assert_eq!((r.selected_bytes(), r.selected_count()), (7 * GB, 4));
         let text = screen(&mut r);
         assert!(text.contains(" Uninstall  7.0 GB ticked"), "{text}");
@@ -1147,6 +1162,37 @@ mod tests {
                 .any(|t| t.path.ends_with("Application Support/Chat"))
         );
         assert_eq!(choice.targets[1].recovery, Recovery::Automatic);
+
+        // A second app in the same review keeps its items under its own
+        // identifier, in groups of its own, after the first app's.
+        let mut other = plan.clone();
+        other.app.name = "Notes".into();
+        other.app.bundle_id = "org.sample.notes".into();
+        other.items.truncate(2);
+        other.items[0].path = PathBuf::from("/Applications/Notes.app");
+        other.items[1].path = PathBuf::from("/home/sam/Library/Caches/org.sample.notes");
+        (other.total_bytes, other.item_count) = (5 * GB, 2);
+        let mut r = Review::for_uninstall(&[plan, other], PathBuf::from("/home/sam"), None);
+        assert_eq!((r.selected_bytes(), r.selected_count()), (12 * GB, 6));
+        let text = screen(&mut r);
+        for expected in [
+            " Uninstall  12.0 GB ticked",
+            "Chat · The app",
+            "Chat · Caches",
+            "Notes · The app",
+            "Notes · Caches",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        assert!(text.find("Chat · App data").unwrap() < text.find("Notes · The app").unwrap());
+        press(&mut r, KeyCode::Enter);
+        let choice = press(&mut r, KeyCode::Enter).unwrap().unwrap();
+        let ids: Vec<&str> = choice.targets.iter().map(|t| t.rule_id.as_str()).collect();
+        assert_eq!(ids[..4], ["com.example.chat"; 4]);
+        assert_eq!(ids[4..], ["org.sample.notes"; 2]);
+        // Each app comes before its own files.
+        assert!(choice.targets[4].path.ends_with("Notes.app"));
+        assert!(choice.targets[5].path.ends_with("org.sample.notes"));
     }
 
     #[test]

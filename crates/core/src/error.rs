@@ -13,6 +13,12 @@ pub enum Error {
     #[error("purge only looks inside your home folder, and this is outside it: {0}")]
     OutsideHome(PathBuf),
 
+    #[error(
+        "{} is {reason}, so purge leaves it alone: a folder moved out of it would be removed \
+         from your other devices too", path.display()
+    )]
+    CloudSynced { path: PathBuf, reason: String },
+
     #[error("cannot find your home folder")]
     NoHome,
 
@@ -63,6 +69,10 @@ pub enum Error {
 
     #[error("`{0}` matches more than one app; give the full path of one of: {1}")]
     SeveralApps(String, String),
+
+    /// More than one of the apps named could not be found or told apart.
+    #[error("{0}")]
+    Apps(String),
 
     #[error(
         "--interval is a number of seconds from {least} to {most}; anything shorter is too \

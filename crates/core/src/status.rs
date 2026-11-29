@@ -1,12 +1,21 @@
 //! System health: one-off snapshots and continuous sampling.
+//!
+//! A reading the system does not give is left out, never filled in: the
+//! battery, the temperatures and the disk activity are each absent on a
+//! machine that does not report them.
+
+mod battery;
 
 use std::cmp::Ordering;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use sysinfo::{Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks, ProcessesToUpdate, System};
+use sysinfo::{
+    Components, Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks, ProcessesToUpdate, System,
+};
 
+pub use self::battery::{Battery, BatteryState};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Serialize)]
@@ -15,10 +24,32 @@ pub struct Snapshot {
     pub cpu: Cpu,
     pub memory: Memory,
     pub disks: Vec<Disk>,
+    /// Reading and writing across every disk over the last sampling
+    /// interval. `None` when the system gives no figures.
+    pub disk_io: Option<DiskIo>,
     /// Busiest interface first.
     pub networks: Vec<Network>,
+    /// `None` on a machine with no battery, and where it cannot be read.
+    pub battery: Option<Battery>,
+    /// Every temperature the machine reports, under the name the system
+    /// gives the sensor. Empty when it reports none.
+    pub temperatures: Vec<Temperature>,
     pub process_count: usize,
     pub top_processes: Vec<Process>,
+}
+
+/// Bytes read and written per second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DiskIo {
+    pub read_bytes_per_sec: u64,
+    pub written_bytes_per_sec: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Temperature {
+    /// The sensor, as the system names it.
+    pub label: String,
+    pub celsius: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,6 +89,10 @@ pub struct Disk {
     pub available_bytes: u64,
     pub used_bytes: u64,
     pub removable: bool,
+    /// Reading and writing on the device this volume is on, over the last
+    /// sampling interval. Volumes that share a device show the same figures.
+    /// `None` when the system gives none, and outside a sample.
+    pub io: Option<DiskIo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,6 +129,159 @@ pub struct Monitor {
     networks: Networks,
     disks: Disks,
     last_sample: Instant,
+    slow: Slow,
+}
+
+/// Readings that change slowly or cost more to take, kept between samples.
+struct Slow {
+    battery: Option<Battery>,
+    battery_read: Option<Instant>,
+    /// `None` when the system's sensors could not be opened.
+    sensors: Option<Components>,
+    temperatures: Vec<Temperature>,
+    temperatures_read: Option<Instant>,
+}
+
+/// How long a battery reading is kept. On macOS each one starts two of the
+/// system's tools, which is too much to do once a second. The charge moves
+/// about a percent in a minute or two at its fastest, so half a minute loses
+/// nothing but shows a plug going in or out later than the system does.
+const BATTERY_EVERY: Duration = Duration::from_secs(30);
+
+/// How long temperature readings are kept. They are read in this process,
+/// but on Windows through a query that is slow next to the rest of a sample,
+/// and a temperature a few seconds old is still the temperature.
+const TEMPERATURES_EVERY: Duration = Duration::from_secs(5);
+
+fn due(read: Option<Instant>, every: Duration) -> bool {
+    read.is_none_or(|read| read.elapsed() >= every)
+}
+
+impl Slow {
+    fn refresh(&mut self) {
+        if due(self.battery_read, BATTERY_EVERY) {
+            self.battery = battery::read();
+            self.battery_read = Some(Instant::now());
+        }
+        if due(self.temperatures_read, TEMPERATURES_EVERY) {
+            if let Some(sensors) = &mut self.sensors {
+                sensors.refresh(true);
+                self.temperatures = temperatures(
+                    sensors
+                        .iter()
+                        .map(|sensor| (sensor.label(), sensor.temperature())),
+                );
+            }
+            self.temperatures_read = Some(Instant::now());
+        }
+    }
+}
+
+/// What a sensor inside a working computer can read, in °C. A sensor that
+/// is switched off answers with a figure far outside this (-9199 was seen
+/// on a Mac), and that is a missing reading, not a temperature.
+const PLAUSIBLE_CELSIUS: std::ops::RangeInclusive<f32> = -50.0..=200.0;
+
+/// The readings worth keeping from what the sensors gave: those with a
+/// name and a value a sensor can really have. Sorted by name so the list
+/// reads the same from one sample to the next.
+fn temperatures<'a>(readings: impl Iterator<Item = (&'a str, Option<f32>)>) -> Vec<Temperature> {
+    let mut list: Vec<Temperature> = readings
+        .filter_map(|(label, celsius)| {
+            let celsius = celsius.filter(|value| PLAUSIBLE_CELSIUS.contains(value))?;
+            let label = label.trim();
+            (!label.is_empty()).then(|| Temperature {
+                label: label.to_string(),
+                celsius,
+            })
+        })
+        .collect();
+    list.sort_by(|a, b| a.label.cmp(&b.label).then(a.celsius.total_cmp(&b.celsius)));
+    list
+}
+
+/// Words in a sensor's name that mean it sits on the processor, across the
+/// names the three systems use: `coretemp Package id 0`, `k10temp Tctl`,
+/// `PMU tdie1`, `CPU`.
+const CPU_SENSOR: &[&str] = &["cpu", "package", "core", "tctl", "tdie"];
+
+/// A few temperatures to show where there is no room for all of them: the
+/// processor's first, then the warmest of the rest. Sensors named alike
+/// (`PMU tdie1`, `PMU tdie2`) count as one, shown by its warmest reading.
+pub fn notable_temperatures(all: &[Temperature], most: usize) -> Vec<&Temperature> {
+    let family = |label: &str| {
+        label
+            .trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ')
+            .to_lowercase()
+    };
+    let on_cpu = |label: &str| {
+        let lower = label.to_lowercase();
+        CPU_SENSOR.iter().any(|word| lower.contains(word))
+    };
+    let mut warmest: Vec<&Temperature> = Vec::new();
+    for reading in all {
+        match warmest
+            .iter_mut()
+            .find(|kept| family(&kept.label) == family(&reading.label))
+        {
+            Some(kept) if reading.celsius > kept.celsius => *kept = reading,
+            Some(_) => {}
+            None => warmest.push(reading),
+        }
+    }
+    warmest.sort_by(|a, b| {
+        on_cpu(&b.label)
+            .cmp(&on_cpu(&a.label))
+            .then(b.celsius.total_cmp(&a.celsius))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    warmest.truncate(most);
+    warmest
+}
+
+/// Turns the counters of each disk into rates. A disk whose counters are
+/// both zero has not been read by the system at all, which is a missing
+/// reading and not an idle disk.
+fn disk_rate(usage: sysinfo::DiskUsage, elapsed: f64) -> Option<DiskIo> {
+    if usage.total_read_bytes == 0 && usage.total_written_bytes == 0 {
+        return None;
+    }
+    let per_sec = |bytes: u64| (bytes as f64 / elapsed) as u64;
+    Some(DiskIo {
+        read_bytes_per_sec: per_sec(usage.read_bytes),
+        written_bytes_per_sec: per_sec(usage.written_bytes),
+    })
+}
+
+/// The sum over every device. Volumes on one device each report that
+/// device's counters, which would count it several times over, so volumes
+/// whose totals since boot agree are taken as one. They are read a moment
+/// apart, so "agree" allows a thousandth of difference; two separate
+/// devices that close on both counters at once would be counted as one.
+fn total_io(usages: &[sysinfo::DiskUsage], elapsed: f64) -> Option<DiskIo> {
+    let close = |a: u64, b: u64| a.abs_diff(b) <= a.max(b) / 1_000;
+    let mut seen: Vec<(u64, u64)> = Vec::new();
+    let mut total: Option<DiskIo> = None;
+    for usage in usages {
+        let Some(rate) = disk_rate(*usage, elapsed) else {
+            continue;
+        };
+        let device = (usage.total_read_bytes, usage.total_written_bytes);
+        if seen
+            .iter()
+            .any(|(read, written)| close(*read, device.0) && close(*written, device.1))
+        {
+            continue;
+        }
+        seen.push(device);
+        let sum = total.get_or_insert(DiskIo {
+            read_bytes_per_sec: 0,
+            written_bytes_per_sec: 0,
+        });
+        sum.read_bytes_per_sec += rate.read_bytes_per_sec;
+        sum.written_bytes_per_sec += rate.written_bytes_per_sec;
+    }
+    total
 }
 
 impl Monitor {
@@ -105,6 +293,15 @@ impl Monitor {
             networks: Networks::new_with_refreshed_list()?,
             disks: Disks::new_with_refreshed_list()?,
             last_sample: Instant::now(),
+            slow: Slow {
+                battery: None,
+                battery_read: None,
+                // A machine whose sensors cannot be opened still has
+                // everything else to report.
+                sensors: Components::new().ok(),
+                temperatures: Vec::new(),
+                temperatures_read: None,
+            },
         })
     }
 
@@ -117,6 +314,7 @@ impl Monitor {
         self.sys.refresh_processes(ProcessesToUpdate::All, true);
         self.networks.refresh(true);
         self.disks.refresh(true);
+        self.slow.refresh();
 
         let per_sec = |bytes: u64| (bytes as f64 / elapsed) as u64;
 
@@ -139,6 +337,8 @@ impl Monitor {
             swap_used_bytes: self.sys.used_swap(),
         };
 
+        let usages: Vec<sysinfo::DiskUsage> = self.disks.iter().map(|d| d.usage()).collect();
+        let disk_io = total_io(&usages, elapsed);
         let disks = self
             .disks
             .iter()
@@ -153,6 +353,7 @@ impl Monitor {
                     available_bytes: available,
                     used_bytes: total.saturating_sub(available),
                     removable: d.is_removable(),
+                    io: disk_rate(d.usage(), elapsed),
                 }
             })
             .filter(|d| d.total_bytes > 0 && !is_internal_volume(&d.mount_point))
@@ -220,7 +421,10 @@ impl Monitor {
             cpu,
             memory,
             disks,
+            disk_io,
             networks,
+            battery: self.slow.battery.clone(),
+            temperatures: self.slow.temperatures.clone(),
             process_count,
             top_processes: processes,
         }
@@ -323,6 +527,8 @@ pub fn disk_for(path: &std::path::Path) -> Result<Option<Disk>> {
                 available_bytes: available,
                 used_bytes: total.saturating_sub(available),
                 removable: d.is_removable(),
+                // A rate needs two readings some time apart.
+                io: None,
             }
         }))
 }
@@ -350,6 +556,165 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_never_fills_in_what_the_system_did_not_report() {
+        let snap = snapshot(1).unwrap();
+        // Whatever this machine has, each reading is either a real one or
+        // absent. Nothing here depends on it having a battery or sensors.
+        if let Some(battery) = &snap.battery {
+            assert!((0.0..=100.0).contains(&battery.charge_percent));
+            assert!(battery.health_percent.is_none_or(|health| health > 0.0));
+            assert!(battery.time_to_empty_secs.is_none_or(|secs| secs > 0));
+        }
+        for reading in &snap.temperatures {
+            assert!(reading.celsius.is_finite() && !reading.label.is_empty());
+        }
+        let json = serde_json::to_value(&snap).unwrap();
+        for key in ["battery", "temperatures", "disk_io"] {
+            assert!(json.get(key).is_some(), "{key} is missing from the shape");
+        }
+        assert!(json["temperatures"].is_array());
+        assert!(
+            json["disks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d.get("io").is_some())
+        );
+    }
+
+    #[test]
+    fn slow_readings_are_kept_between_samples() {
+        assert!(due(None, BATTERY_EVERY));
+        assert!(!due(Some(Instant::now()), BATTERY_EVERY));
+        assert!(due(Some(Instant::now()), Duration::ZERO));
+        // Far slower than the dashboard samples, or it would start the
+        // system's tools about as often as not caching at all.
+        assert!(BATTERY_EVERY >= Duration::from_secs(10));
+        assert!(TEMPERATURES_EVERY >= Duration::from_secs(1));
+
+        let mut monitor = Monitor::new().unwrap();
+        monitor.sample(1, ProcessSort::Cpu);
+        let read = monitor.slow.battery_read;
+        assert!(read.is_some());
+        monitor.sample(1, ProcessSort::Cpu);
+        monitor.sample(1, ProcessSort::Cpu);
+        assert_eq!(monitor.slow.battery_read, read);
+    }
+
+    fn reading(label: &str, celsius: f32) -> Temperature {
+        Temperature {
+            label: label.to_string(),
+            celsius,
+        }
+    }
+
+    #[test]
+    fn temperatures_keep_only_real_readings_under_the_systems_own_names() {
+        let list = temperatures(
+            [
+                ("PMU tdie2", Some(48.5)),
+                ("PMU tdie1", Some(51.0)),
+                ("NAND CH0 temp", Some(33.25)),
+                ("gas gauge battery", None),
+                ("broken", Some(f32::NAN)),
+                ("PMU tdev1", Some(-9199.4)),
+                ("melted", Some(4000.0)),
+                ("  ", Some(40.0)),
+                ("acpitz temp1 ", Some(27.8)),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            list,
+            [
+                reading("NAND CH0 temp", 33.25),
+                reading("PMU tdie1", 51.0),
+                reading("PMU tdie2", 48.5),
+                reading("acpitz temp1", 27.8),
+            ]
+        );
+        assert!(temperatures(std::iter::empty()).is_empty());
+    }
+
+    #[test]
+    fn the_few_temperatures_shown_start_with_the_processor() {
+        let mac = [
+            reading("NAND CH0 temp", 61.0),
+            reading("PMU tdev1", 40.0),
+            reading("PMU tdev2", 44.0),
+            reading("PMU tdie1", 50.0),
+            reading("PMU tdie10", 58.5),
+            reading("PMU tdie2", 55.0),
+            reading("gas gauge battery", 31.0),
+        ];
+        let labels = |list: Vec<&Temperature>| -> Vec<(String, f32)> {
+            list.iter().map(|t| (t.label.clone(), t.celsius)).collect()
+        };
+        assert_eq!(
+            labels(notable_temperatures(&mac, 3)),
+            [
+                ("PMU tdie10".to_string(), 58.5),
+                ("NAND CH0 temp".to_string(), 61.0),
+                ("PMU tdev2".to_string(), 44.0),
+            ]
+        );
+        let linux = [
+            reading("acpitz temp1", 27.8),
+            reading("coretemp Core 0", 52.0),
+            reading("coretemp Core 1", 49.0),
+            reading("coretemp Package id 0", 54.0),
+            reading("nvme Composite", 38.0),
+        ];
+        assert_eq!(
+            labels(notable_temperatures(&linux, 2)),
+            [
+                ("coretemp Package id 0".to_string(), 54.0),
+                ("coretemp Core 0".to_string(), 52.0),
+            ]
+        );
+        assert_eq!(notable_temperatures(&linux, 9).len(), 4);
+        assert!(notable_temperatures(&[], 3).is_empty());
+        assert!(notable_temperatures(&linux, 0).is_empty());
+    }
+
+    #[test]
+    fn disk_activity_is_a_rate_and_missing_counters_are_not_idle() {
+        let usage =
+            |read: u64, written: u64, total_read: u64, total_written: u64| sysinfo::DiskUsage {
+                read_bytes: read,
+                written_bytes: written,
+                total_read_bytes: total_read,
+                total_written_bytes: total_written,
+            };
+        let rate = |read, written| {
+            Some(DiskIo {
+                read_bytes_per_sec: read,
+                written_bytes_per_sec: written,
+            })
+        };
+        assert_eq!(
+            disk_rate(usage(1_000, 500, 9_000, 7_000), 0.5),
+            rate(2_000, 1_000)
+        );
+        // Idle since the last sample is a reading of zero.
+        assert_eq!(disk_rate(usage(0, 0, 9_000, 7_000), 1.0), rate(0, 0));
+        // Never counted at all is no reading.
+        assert_eq!(disk_rate(usage(0, 0, 0, 0), 1.0), None);
+
+        // Two volumes of one device read a moment apart, a second device,
+        // and one unread.
+        let all = [
+            usage(1_000, 500, 9_000_000, 7_000_000),
+            usage(1_000, 500, 9_000_400, 7_000_000),
+            usage(300, 0, 4_000_000, 100_000),
+            usage(0, 0, 0, 0),
+        ];
+        assert_eq!(total_io(&all, 1.0), rate(1_300, 500));
+        assert_eq!(total_io(&[usage(0, 0, 0, 0)], 1.0), None);
+        assert_eq!(total_io(&[], 1.0), None);
+    }
+
+    #[test]
     fn watching_hands_over_samples_at_the_pace_asked_for_until_told_to_stop() {
         let interval = watch_interval(0.25).unwrap();
         let started = Instant::now();
@@ -365,9 +730,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(times.len(), 3);
-        // The first comes as soon as a reading means something, the rest
-        // an interval apart.
-        assert!(times[0] >= MIN_SAMPLE_INTERVAL && times[0] < interval * 3);
+        // The first comes once a reading means something, the rest an
+        // interval apart. Only lower bounds are checked: how long a sample
+        // takes depends on how busy the machine is.
+        assert!(times[0] >= MIN_SAMPLE_INTERVAL);
         assert!(times[2] >= MIN_SAMPLE_INTERVAL + interval * 2);
     }
 

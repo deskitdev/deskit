@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use deskit_core::analyze::{self, File, Folder, Listing, Live, Options};
-use deskit_core::format;
+use deskit_core::analyze::{self, File, Folder, Listing, Live, Marker, Options};
+use deskit_core::{Env, format};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -15,6 +15,7 @@ use ratatui::widgets::{Paragraph, Row, Table, TableState};
 use ratatui::{DefaultTerminal, Frame};
 
 use super::{ACCENT, bar, dim, fraction, hints, is_ctrl_c, panel};
+use crate::plain::analyze::{hint, mark};
 use crate::plain::squeeze_start;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -49,14 +50,18 @@ pub struct App {
     entries: TableState,
     files: TableState,
     notice: Option<String>,
+    /// Says which entries a cleanup command covers. `None` when there is
+    /// no home folder to resolve the rules against.
+    marker: Option<Marker>,
 }
 
 impl App {
     pub fn new(root: PathBuf, options: Options) -> Self {
-        Self::with(root, options, true)
+        let marker = Env::from_system().ok().map(|env| Marker::new(&env));
+        Self::with(root, options, true, marker)
     }
 
-    fn with(root: PathBuf, options: Options, background: bool) -> Self {
+    fn with(root: PathBuf, options: Options, background: bool, marker: Option<Marker>) -> Self {
         let mut app = Self {
             options,
             live: None,
@@ -72,6 +77,7 @@ impl App {
             entries: TableState::default(),
             files: TableState::default(),
             notice: None,
+            marker,
         };
         app.scan(&root, None, None);
         app
@@ -111,13 +117,18 @@ impl App {
     /// Shows `dir`. One read of that folder, so it is on screen at once; the
     /// sizes of what is inside follow from the scan.
     fn open(&mut self, dir: &Path, reselect: Option<&Path>) {
-        let listing = match analyze::list(dir) {
+        let mut listing = match analyze::list(dir) {
             Ok(listing) => listing,
             Err(err) => {
                 self.notice = Some(err.to_string());
                 return;
             }
         };
+        // Once, for the entries of this one folder, when it is opened: the
+        // marks need no sizes, so they do not wait for the scan or slow it.
+        if let Some(marker) = &self.marker {
+            marker.mark_listing(&mut listing);
+        }
         self.listing = Some(listing);
         self.folder = None;
         self.view = View::Entries;
@@ -309,13 +320,28 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     }
 }
 
+/// What the mark on the highlighted entry means, if it has one.
+fn selected_hint(app: &App) -> Option<String> {
+    if app.view != View::Entries {
+        return None;
+    }
+    let row = app.folder.as_ref()?.rows.get(app.entries.selected()?)?;
+    row.covered_by.as_ref().map(hint)
+}
+
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    let [header, body, footer] = Layout::vertical([
+    // A line for the mark's meaning only while a marked entry is selected.
+    let about = selected_hint(app);
+    let [header, body, explain, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
+        Constraint::Length(u16::from(about.is_some())),
         Constraint::Length(1),
     ])
     .areas(frame.area());
+    if let Some(about) = about {
+        frame.render_widget(Paragraph::new(dim(format!(" {about}"))), explain);
+    }
 
     match &app.folder {
         Some(folder) => {
@@ -409,11 +435,17 @@ fn draw_entries(frame: &mut Frame, area: Rect, folder: &Folder, state: &mut Tabl
             Line::from(format!("{:>10}", size(row.bytes, row.counting))),
             Line::from(vec![filled, empty]),
             Line::from(dim(format!("{:>5.1}%", share * 100.0))),
-            Line::from(if row.is_dir {
-                format!("{}/", row.name)
-            } else {
-                row.name.clone()
-            }),
+            Line::from(vec![
+                Span::raw(if row.is_dir {
+                    format!("{}/", row.name)
+                } else {
+                    row.name.clone()
+                }),
+                dim(row
+                    .covered_by
+                    .as_ref()
+                    .map_or(String::new(), |covered| format!("  {}", mark(covered)))),
+            ]),
         ])
     });
     let table = Table::new(
@@ -537,7 +569,7 @@ mod tests {
 
     /// An app whose scans run only when the test says so.
     fn app(dir: &Path) -> App {
-        App::with(dir.to_path_buf(), Options::default(), false)
+        App::with(dir.to_path_buf(), Options::default(), false, None)
     }
 
     /// Lets the scan run to its end, then shows the result.
@@ -750,6 +782,64 @@ mod tests {
                 .contains("does not exist")
         );
         assert!(run(dir.path().join("nope"), Options::default()).is_err());
+    }
+
+    #[test]
+    fn marks_what_a_cleanup_command_covers_and_explains_the_selected_one() {
+        let home = tempfile::tempdir().unwrap();
+        let home = deskit_core::env::real_path(home.path()).unwrap();
+        let project = home.join("code").join("web");
+        write(&project.join("package.json"), 10);
+        write(&project.join("node_modules/pkg/index.js"), 400_000);
+        write(&project.join("src/main.js"), 20_000);
+        // The right name without its proof, one folder along.
+        write(&home.join("code/notes/node_modules/readme.txt"), 10);
+        let marker = || Some(Marker::new(&Env::new(&home)));
+
+        let mut app = App::with(project.clone(), Options::default(), false, marker());
+        // The marks are there before any size is: they come with the
+        // listing, not with the scan.
+        let waiting = screen(&mut app);
+        assert!(
+            waiting.contains("node_modules/  purge: node-modules"),
+            "{waiting}"
+        );
+        settle(&mut app);
+        let text = screen(&mut app);
+        assert!(
+            text.contains("node_modules/  purge: node-modules"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("src/  purge") && !text.contains("clean:"),
+            "{text}"
+        );
+        // The largest entry is selected, and it is the marked one.
+        assert_eq!(selected(&app), "node_modules");
+        assert!(
+            text.contains("`dkit purge` covers this (node-modules)"),
+            "{text}"
+        );
+        assert!(text.contains("--dry-run"));
+        // On an entry with no mark the line goes away.
+        press(&mut app, KeyCode::Down);
+        assert_ne!(selected(&app), "node_modules");
+        assert!(!screen(&mut app).contains("covers this"));
+        // Nor is it shown over the list of largest files.
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char('f'));
+        assert!(!screen(&mut app).contains("covers this"));
+
+        let mut other = App::with(home.join("code/notes"), Options::default(), false, marker());
+        settle(&mut other);
+        let text = screen(&mut other);
+        assert!(
+            text.contains("node_modules/") && !text.contains("purge:"),
+            "{text}"
+        );
+        for (w, h) in [(1, 1), (8, 2), (20, 4), (300, 5), (60, 12)] {
+            render_to_string(w, h, |frame| draw(frame, &mut app));
+        }
     }
 
     fn app_at(path: &Path) -> App {

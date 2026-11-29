@@ -269,6 +269,7 @@ mod tests {
             available_bytes: available,
             used_bytes: total - available,
             removable: false,
+            io: None,
         }))
     }
 
