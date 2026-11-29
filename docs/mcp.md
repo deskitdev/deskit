@@ -56,6 +56,28 @@ If `dkit` is not on your `PATH`, give its full path instead, for example `/Users
 
 Nothing is sent anywhere by Deskit. The server runs on your machine and talks only to the assistant that started it. What the assistant reads (folder names, sizes, process names) becomes part of your conversation with it.
 
+## Keeping it up to date
+
+There are two parts, and they are updated separately.
+
+| Part | How | When |
+|---|---|---|
+| `dkit` itself: the tools an assistant calls | `brew upgrade deskitdev/tap/deskit` for a copy from Homebrew, or [`dkit update`](commands/update.md) for one the install script put in place | Every release |
+| The plugin: the server command and the skill text | The two lines below | Only when a release changed the skill or the plugin's files |
+
+The assistant starts whichever `dkit` is on your `PATH`, so once `dkit` is updated a new session uses the new one. If you added the server alone, without a plugin, that is all there is to do.
+
+Claude Code plugin:
+
+```sh
+claude plugin marketplace update deskit
+claude plugin update deskit@deskit
+```
+
+Restart Claude Code afterwards; the update applies from the next start.
+
+Deskit does none of this by itself, and an assistant cannot do it for you: see [what an assistant cannot do](#what-an-assistant-cannot-do).
+
 ## What an assistant can do
 
 | Tool | What it does | Changes files |
