@@ -1,0 +1,97 @@
+name: Release
+
+# Pushing a tag like v0.1.0 builds `dkit` for each system, tests it where the
+# build can run, and publishes the files that install.sh downloads.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin, test: true }
+          - { os: macos-latest, target: x86_64-apple-darwin, test: false }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, test: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, test: true }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, test: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # A tag that disagrees with the manifest would publish a binary whose
+      # --version names a different release.
+      - name: Check the tag matches the version
+        shell: bash
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="deskit"))')
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, manifest v$version"; exit 1; }
+
+      # Linked against musl so one file runs on any Linux, old or new.
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Test
+        if: matrix.test
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} -p deskit
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist stage
+          name="dkit-${{ matrix.target }}"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.target }}/release/dkit.exe" LICENSE README.md stage/
+            (cd stage && 7z a -tzip "../dist/$name.zip" . > /dev/null)
+            file="$name.zip"
+          else
+            cp "target/${{ matrix.target }}/release/dkit" LICENSE README.md stage/
+            tar -czf "dist/$name.tar.gz" -C stage .
+            file="$name.tar.gz"
+          fi
+          cd dist
+          if command -v sha256sum > /dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi | cut -d' ' -f1 > "$file.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Not flagged as a pre-release even for an alpha: GitHub leaves
+        # flagged releases out of "latest", which is what install.sh fetches.
+        # The version and these notes say what it is instead.
+        run: |
+          notes=""
+          case "$GITHUB_REF_NAME" in
+            *-*) notes="This is an early test version. It has been used on macOS only; the Windows and Linux builds pass their tests but have not been tried on real machines. Preview with \`--dry-run\` before removing anything." ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$notes" --generate-notes
