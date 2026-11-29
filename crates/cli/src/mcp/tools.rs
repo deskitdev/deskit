@@ -21,7 +21,7 @@ use anyhow::{Result, anyhow, bail};
 use deskit_core::held::{
     self, HOLD_PERIOD, Hold, ItemStatus, KeepList, Outcome, Recovery, Store, Target,
 };
-use deskit_core::{Env, analyze, clean, format, purge, status, uninstall};
+use deskit_core::{Env, analyze, clean, doctor, format, purge, status, uninstall};
 use serde_json::{Value, json};
 
 /// How long a preview stays good. Files change, so a plan is not kept long.
@@ -135,6 +135,19 @@ const TOOLS: &[Tool] = &[
                       now. Read-only.",
         properties: r#"{"top":{"type":"integer","minimum":0,"maximum":50,
             "description":"How many processes to list. Default 5."}}"#,
+        required: &[],
+        changes_files: false,
+    },
+    Tool {
+        name: "doctor",
+        title: "Things worth knowing about this machine",
+        description: "A few checks: whether the disk is nearly full and, on macOS, startup \
+                      items whose program is gone, settings files that cannot be read, Time \
+                      Machine snapshots, log size and disk health. Read-only: it reports and \
+                      fixes nothing. Each check has a state: ok, note (worth telling the \
+                      person, with advice they can follow themselves) or unknown (could not be \
+                      checked, which says nothing either way).",
+        properties: "{}",
         required: &[],
         changes_files: false,
     },
@@ -348,6 +361,10 @@ pub fn call(
         "status" => Ok(serde_json::to_value(status::snapshot(
             args.number("top")?.unwrap_or(5) as usize,
         )?)?),
+        "doctor" => Ok(serde_json::to_value(doctor::run(
+            &env()?,
+            SystemTime::now(),
+        ))?),
         "analyze" => analyze_folder(&args, &env()?),
         "clean_preview" => clean_preview(&args, &env()?, plans, progress),
         "clean" => {
@@ -1287,6 +1304,44 @@ mod tests {
             error(&mut server, "history", json!({ "run_id": "../x" })).contains("no clean run")
         );
         assert!(error(&mut server, "undo", json!([])).contains("object"));
+    }
+
+    #[test]
+    fn doctor_reports_without_changing_anything() {
+        let home = Home::new();
+        let kept = home.file("Library/LaunchAgents/com.example.agent.plist", 10);
+        let mut server = home.server();
+
+        let definition = definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == "doctor")
+            .expect("doctor is offered");
+        assert_eq!(definition["annotations"]["readOnlyHint"], true);
+        assert_eq!(definition["annotations"]["destructiveHint"], false);
+        assert!(
+            definition["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
+
+        let report = tool(&mut server, "doctor", json!({})).unwrap();
+        let checks = report["checks"].as_array().unwrap();
+        assert_eq!(checks[0]["id"], "disk_space");
+        assert_eq!(checks.len(), if cfg!(target_os = "macos") { 6 } else { 1 });
+        for check in checks {
+            let state = check["state"].as_str().unwrap();
+            assert!(["ok", "note", "unknown"].contains(&state), "{check}");
+            assert!(check["summary"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+        assert_eq!(report["limits"].is_null(), cfg!(target_os = "macos"));
+        // It takes no arguments, so there is nothing to steer it with.
+        assert!(
+            tool(&mut server, "doctor", json!({ "fix": true }))
+                .unwrap_err()
+                .contains("no argument")
+        );
+        assert_eq!(fs::read(&kept).unwrap(), vec![1u8; 10]);
     }
 
     #[test]

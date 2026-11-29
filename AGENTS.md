@@ -48,6 +48,13 @@ crates/core          deskit-core: all logic. No UI, no printing.
 └── src/
     ├── env.rs       Env: home, known locations, the keep list as loaded
     ├── status.rs    system monitoring
+    ├── program.rs   runs one of the system's own tools, with a time limit
+    ├── plist.rs     reads property lists through plutil
+    ├── doctor/      a read-only report of things worth knowing
+    │   ├── mod.rs       run(): the report; disk space and log size
+    │   ├── launch.rs    startup items whose program is gone (macOS)
+    │   ├── prefs.rs     settings files that do not parse (macOS)
+    │   └── system.rs    what tmutil and diskutil say (macOS)
     ├── analyze/     disk usage (read-only)
     │   ├── mod.rs       scan(): one report when the whole walk is done
     │   └── live.rs      Live: a scan readable while it runs, for the explorer

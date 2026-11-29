@@ -9,6 +9,7 @@ One page per command, in [`commands/`](commands).
 | Page | Command | What it does |
 |---|---|---|
 | [System status](commands/status.md) | `dkit status` | Live view of CPU, memory, disks, network and processes |
+| [Doctor](commands/doctor.md) | `dkit doctor` | Checks a few things worth knowing about; reports only, changes nothing |
 | [Disk analyzer](commands/analyze.md) | `dkit analyze` | Shows what is using space, folder by folder |
 | [Clean](commands/clean.md) | `dkit clean` | Removes caches, logs and leftovers, with review and undo |
 | [Purge](commands/purge.md) | `dkit purge` | Removes build folders from projects you have not touched lately |

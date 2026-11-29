@@ -42,11 +42,14 @@ Safe to run without asking. Add `--json` to any of them and read the fields rath
 | Which apps are installed | `dkit uninstall --list --json` (macOS) |
 | What removing an app would take | `dkit uninstall <app> --dry-run --json` (macOS) |
 | Why the machine is slow | `dkit status --json` |
+| Whether anything is worth a look | `dkit doctor --json` |
 | What past cleanups removed | `dkit history --json`, then `dkit history <run-id> --json` |
 | What is protected | `dkit keep --json` |
 | What the rules cover | `dkit clean --rules --json`, `dkit purge --kinds --json` |
 
 Without `--json` or `--plain`, some commands open a full-screen view when run in a terminal. Always pass one of the two.
+
+`dkit doctor` reports and fixes nothing. Each check has a `state`: `ok`, `note` or `unknown`. Pass a `note` on with its `advice` and let the person act on it; do not carry the advice out yourself, for example by deleting a startup item's file. `unknown` means the check could not be made, not that something is wrong. On Linux and Windows only the disk space check exists.
 
 ## Freeing space
 

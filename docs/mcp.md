@@ -61,6 +61,7 @@ Nothing is sent anywhere by Deskit. The server runs on your machine and talks on
 | Tool | What it does | Changes files |
 |---|---|---|
 | `status` | CPU, memory, disks, network, busiest processes | No |
+| `doctor` | A few checks worth knowing about; reports only, fixes nothing | No |
 | `analyze` | What is using space in a folder | No |
 | `rules` | What Deskit can remove, and what each costs | No |
 | `clean_preview` | What a clean would remove | No |

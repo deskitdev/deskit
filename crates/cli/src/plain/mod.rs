@@ -4,6 +4,7 @@
 
 pub mod analyze;
 pub mod clean;
+pub mod doctor;
 pub mod purge;
 pub mod runs;
 pub mod status;
@@ -232,6 +233,24 @@ pub fn squeeze_start(text: &str, max: usize) -> String {
     format!("…{tail}")
 }
 
+/// Breaks a sentence into lines of at most `width` columns, at spaces. A
+/// single word longer than that, such as a path, is shortened to fit.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(5);
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let word = squeeze(word, width);
+        match lines.last_mut() {
+            Some(line) if columns(line) + 1 + columns(&word) <= width => {
+                line.push(' ');
+                line.push_str(&word);
+            }
+            _ => lines.push(word),
+        }
+    }
+    lines
+}
+
 pub fn plural(n: u64, one: &str, many: &str) -> String {
     format!("{} {}", count(n), if n == 1 { one } else { many })
 }
@@ -320,6 +339,18 @@ mod tests {
             "…nal/app/node_modules/"
         );
         assert_eq!(columns(&squeeze_start(&"x".repeat(500), 40)), 40);
+    }
+
+    #[test]
+    fn wrap_breaks_at_spaces_and_shortens_what_cannot_fit() {
+        assert_eq!(wrap("one two three", 80), ["one two three"]);
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("one  two\nthree", 3), ["one", "two", "three"]);
+        assert!(wrap("", 10).is_empty());
+        let long = format!("see /a/{} now", "x".repeat(100));
+        for line in wrap(&long, 20) {
+            assert!(columns(&line) <= 20, "{line}");
+        }
     }
 
     #[test]

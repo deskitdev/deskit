@@ -515,6 +515,7 @@ fn the_agent_skill_and_llms_txt_only_name_things_that_exist() {
     let top = home.ok(&["--help"]);
     let commands = [
         "status",
+        "doctor",
         "analyze",
         "clean",
         "purge",
@@ -578,6 +579,72 @@ fn the_agent_skill_and_llms_txt_only_name_things_that_exist() {
             "llms.txt links to missing {target}"
         );
     }
+}
+
+/// Runs on every system: where only the disk check exists the report is
+/// short and says so.
+#[test]
+fn doctor_reports_on_a_throwaway_home_and_changes_nothing() {
+    let home = Home::new();
+    let agent = home.file("Library/LaunchAgents/com.example.agent.plist", 10);
+    let settings = home.file("Library/Preferences/com.example.app.plist", 10);
+
+    let report = home.json(&["doctor", "--json"]);
+    let ids: Vec<&str> = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| check["id"].as_str().unwrap())
+        .collect();
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            ids,
+            [
+                "disk_space",
+                "disk_health",
+                "startup_items",
+                "settings_files",
+                "local_snapshots",
+                "logs"
+            ]
+        );
+        assert!(report["limits"].is_null());
+        // The file is not a property list, and is reported as exactly that.
+        let settings_check = &report["checks"][3];
+        assert_eq!(settings_check["state"], "note", "{settings_check}");
+        assert_eq!(settings_check["items"][0]["name"], "com.example.app.plist");
+        // One that cannot be read is never called missing.
+        assert_ne!(report["checks"][2]["state"], "note");
+    } else {
+        assert_eq!(ids, ["disk_space"]);
+        assert!(report["limits"].as_str().unwrap().contains("macOS only"));
+    }
+    for check in report["checks"].as_array().unwrap() {
+        let state = check["state"].as_str().unwrap();
+        assert!(["ok", "note", "unknown"].contains(&state), "{check}");
+        assert!(check["title"].is_string() && check["summary"].is_string());
+        assert!(check["items"].is_array());
+    }
+    assert!(report["checked_unix"].as_u64().unwrap() > 1_700_000_000);
+
+    let text = home.ok(&["doctor", "--plain"]);
+    assert!(text.contains("Doctor") && text.contains("changes nothing"));
+    assert!(text.contains("Disk space"), "{text}");
+    assert!(!text.contains('\x1b') && !text.contains('!'));
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+    // Piped, it prints the same report without being asked to.
+    assert!(home.ok(&["doctor"]).contains("Disk space"));
+    assert!(
+        home.ok(&["doctor", "--help"])
+            .contains("no administrator rights")
+    );
+
+    // It only looked.
+    assert_eq!(fs::read(&agent).unwrap(), vec![1u8; 10]);
+    assert_eq!(fs::read(&settings).unwrap(), vec![1u8; 10]);
+    assert!(!home.exists("Library/Application Support/Deskit"));
 }
 
 #[test]

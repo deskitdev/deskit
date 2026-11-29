@@ -7,11 +7,14 @@
 
 pub mod analyze;
 pub mod clean;
+pub mod doctor;
 pub mod env;
 pub mod error;
 pub mod format;
 mod fsutil;
 pub mod held;
+mod plist;
+mod program;
 pub mod purge;
 pub mod status;
 pub mod uninstall;

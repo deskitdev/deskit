@@ -46,6 +46,7 @@ Installing changes the person's machine and their assistant's setup. Do it when 
 - [keep](docs/commands/keep.md): the user's list of what must never be removed
 - [analyze](docs/commands/analyze.md): what is using disk space, folder by folder
 - [status](docs/commands/status.md): CPU, memory, disks, network and processes
+- [doctor](docs/commands/doctor.md): a read-only report of a few checks (disk nearly full; on macOS also startup items whose program is gone, unreadable settings files, snapshots, log size, disk health); fixes nothing
 
 ## Optional
 

@@ -11,7 +11,7 @@ use anyhow::Result;
 use clap::builder::styling::{AnsiColor, Style as HelpStyle, Styles};
 use clap::{Parser, Subcommand};
 use deskit_core::held::{self, HOLD_PERIOD, Hold, KeepList, Released, Store};
-use deskit_core::{Env, analyze, clean, format, purge, status, uninstall};
+use deskit_core::{Env, analyze, clean, doctor, format, purge, status, uninstall};
 use serde::Serialize;
 
 use crate::plain::Style;
@@ -136,6 +136,13 @@ enum Command {
         #[arg(long, default_value_t = 5)]
         top: usize,
     },
+    /// Check a few things worth knowing about this machine. Changes nothing.
+    ///
+    /// A short report: whether the disk is nearly full and, on macOS, startup
+    /// items whose program is gone, settings files that cannot be read, Time
+    /// Machine snapshots, the size of your logs and what the disk says about
+    /// its health. It only reports, and needs no administrator rights.
+    Doctor,
     /// Show what is using disk space under a directory.
     ///
     /// Opens an interactive explorer in a terminal. Prints a single report
@@ -371,6 +378,14 @@ fn run_command(mode: Mode, command: Command) -> Result<()> {
             let snap = status::snapshot(top)?;
             emit(mode, &snap, || {
                 plain::status::render(&snap, Style::detect())
+            })
+        }
+        // No interactive view: a person at a terminal gets the same report.
+        Command::Doctor => {
+            let env = Env::from_system()?;
+            let report = doctor::run(&env, SystemTime::now());
+            emit(mode, &report, || {
+                plain::doctor::render(&report, env.home(), Style::detect())
             })
         }
         Command::Analyze {

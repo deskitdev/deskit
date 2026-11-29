@@ -30,7 +30,7 @@ const INVALID_PARAMS: i64 = -32602;
 /// Told to the assistant when it connects.
 const INSTRUCTIONS: &str = "\
 Deskit looks at this computer and frees disk space on it. \
-Reading is always safe: status, analyze, the previews, history and the keep list change nothing. \
+Reading is always safe: status, doctor, analyze, the previews, history and the keep list change nothing. \
 Removing takes two steps. First call clean_preview, purge_preview or uninstall_preview and \
 show the person the total, the largest groups and what each costs to get back. Only after they \
 agree to that preview, call clean, purge or uninstall with the plan_token it returned. A token covers exactly what the \

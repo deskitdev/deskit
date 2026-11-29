@@ -25,6 +25,7 @@ use serde::Serialize;
 use crate::env::{Env, below, real_path};
 use crate::fsutil::measure;
 use crate::held::{Hold, Outcome, Recovery, Store, Target, execute_checked, unmoved};
+use crate::plist;
 use crate::{Error, Result};
 
 /// Folders in `~/Library` where macOS and apps file things by bundle
@@ -177,14 +178,14 @@ fn read_app(path: &Path, env: &Env, running: &[PathBuf]) -> Option<App> {
         return None;
     }
     let info = path.join("Contents").join("Info.plist");
-    let bundle_id = plist_value(&info, "CFBundleIdentifier")?;
+    let bundle_id = plist::value(&info, "CFBundleIdentifier")?;
     if !valid_id(&bundle_id) {
         return None;
     }
     let blocked = blocked(path, &bundle_id, &meta, env, running);
     Some(App {
         name,
-        version: plist_value(&info, "CFBundleShortVersionString"),
+        version: plist::value(&info, "CFBundleShortVersionString"),
         bundle_id,
         path: path.to_path_buf(),
         blocked,
@@ -241,21 +242,6 @@ fn owned_by_user(meta: &fs::Metadata, env: &Env) -> bool {
 #[cfg(not(unix))]
 fn owned_by_user(_meta: &fs::Metadata, _env: &Env) -> bool {
     true
-}
-
-/// One value from a property list, read with the system's own tool, which
-/// understands both the text and the binary form. `None` if it is not there.
-fn plist_value(file: &Path, key: &str) -> Option<String> {
-    let output = std::process::Command::new("/usr/bin/plutil")
-        .args(["-extract", key, "raw", "-o", "-"])
-        .arg(file)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let value = String::from_utf8(output.stdout).ok()?.trim().to_string();
-    (!value.is_empty()).then_some(value)
 }
 
 /// Finds the one app `query` means: its name, its bundle identifier or its

@@ -1,0 +1,144 @@
+//! Running one of the system's own tools and reading what it prints.
+//!
+//! Only ever called with an absolute path, so the answer cannot come from a
+//! different program that happens to be earlier on `PATH`.
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// Long enough for a tool on a busy machine, short enough that a stuck one
+/// does not leave the person looking at nothing.
+pub(crate) const LIMIT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ran {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs `program` and waits for it, but never longer than `limit`. The error
+/// is a short reason a person can read.
+pub(crate) fn run<S: AsRef<OsStr>>(
+    program: &str,
+    args: &[S],
+    dir: Option<&Path>,
+    limit: Duration,
+) -> Result<Ran, String> {
+    let name = Path::new(program)
+        .file_name()
+        .map_or_else(|| program.to_string(), |n| n.to_string_lossy().into_owned());
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|_| format!("{name} could not be started"))?;
+
+    // Both streams are drained as they fill: a child that prints more than
+    // a pipe holds would otherwise wait for a reader that is waiting for it.
+    let (sender, receiver) = mpsc::channel();
+    let drain = |stream: Option<Box<dyn Read + Send>>, error: bool| {
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_end(&mut bytes);
+            }
+            let _ = sender.send((error, bytes));
+        });
+    };
+    drain(child.stdout.take().map(|s| Box::new(s) as _), false);
+    drain(child.stderr.take().map(|s| Box::new(s) as _), true);
+
+    let deadline = Instant::now() + limit;
+    let stop = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("{name} did not answer in time")
+    };
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    for _ in 0..2 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(left) {
+            Ok((true, bytes)) => stderr = bytes,
+            Ok((false, bytes)) => stdout = bytes,
+            Err(_) => return Err(stop(&mut child)),
+        }
+    }
+    // Its output is closed, so it is all but gone; this only covers a child
+    // that closes its output and then stays.
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            _ => return Err(stop(&mut child)),
+        }
+    };
+    Ok(Ran {
+        success: status.success(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_program_is_a_reason_not_a_panic() {
+        let none: [&str; 0] = [];
+        let error = run("/no/such/folder/sometool", &none, None, LIMIT).unwrap_err();
+        assert_eq!(error, "sometool could not be started");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_is_read_and_a_stuck_program_is_stopped() {
+        let ran = run(
+            "/bin/sh",
+            &["-c", "echo out; echo err >&2; exit 3"],
+            None,
+            LIMIT,
+        )
+        .unwrap();
+        assert_eq!(
+            (ran.success, ran.stdout.as_str(), ran.stderr.as_str()),
+            (false, "out\n", "err\n")
+        );
+
+        // More than a pipe holds, to show the reader does not wait for exit.
+        let big = run(
+            "/bin/sh",
+            &["-c", "i=0; while [ $i -lt 3000 ]; do echo 0123456789012345678901234567890123456789; i=$((i+1)); done"],
+            None,
+            LIMIT,
+        )
+        .unwrap();
+        assert_eq!(big.stdout.lines().count(), 3000);
+
+        let started = Instant::now();
+        let error = run(
+            "/bin/sh",
+            &["-c", "exec sleep 30"],
+            None,
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert_eq!(error, "sh did not answer in time");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+}

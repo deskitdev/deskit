@@ -21,6 +21,7 @@ What Deskit does today and what comes next. Order may change; there are no dates
 | [Keep list](commands/keep.md) | Your own list of what clean and purge must never remove |
 | [Purge](commands/purge.md) | Build folders of idle projects: preview, review list, undo |
 | [Uninstall](commands/uninstall.md) | macOS: an app with what it left behind, found by its identifier; undo |
+| [Doctor](commands/doctor.md) | A report that changes nothing: disk nearly full, and on macOS startup items whose program is gone, damaged settings files, snapshots, log size, disk health |
 | [Undo, history and release](commands/undo.md) | Put back a whole run or chosen items, list runs, free held space |
 | [AI assistants](mcp.md) | An MCP server: an assistant can look, preview, clean and undo, but not release. Also an [agent skill](automation.md#agent-skill) and `llms.txt` |
 
@@ -30,7 +31,7 @@ What Deskit does today and what comes next. Order may change; there are no dates
 |---|---|
 | Uninstall on Windows and Linux | The same, for the other two systems |
 | Desktop app | A graphical app on the same engine: a live system monitor in the menu bar or system tray, a visual disk explorer, and cleanup with the same review, hold and undo |
-| Install packages | Homebrew, winget and install scripts; signed builds |
+| Install packages | winget for Windows and signed builds. A Homebrew tap and an install script for macOS and Linux exist |
 
 ## Later
 
@@ -38,11 +39,10 @@ What Deskit does today and what comes next. Order may change; there are no dates
 |---|---|
 | More to clean | Leftovers of removed apps, old installers, duplicate files |
 | More to monitor | Temperatures, fans, battery health, alerts |
-| Maintenance tasks | Flush DNS, rebuild icon and thumbnail caches |
 | Windows and Linux | Verification on real machines, then platform-specific rules |
 
 ## Not planned
 
 - Scare tactics: no "1,247 issues found", no fake urgency.
-- Registry "optimizers", RAM "boosters" and similar tricks that do not help.
+- Registry "optimizers", RAM "boosters" and similar tricks that do not help. For the same reason there is no "optimize" command: on a healthy system, flushing and rebuilding caches changes little, most of it needs administrator rights, and none of it can be undone.
 - Anything that needs an account to run locally.

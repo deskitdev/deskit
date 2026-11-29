@@ -26,6 +26,7 @@
 - **Uninstall**: an app together with what it left behind (macOS).
 - **Analyze**: what is using disk space, folder by folder, with sizes filling in live.
 - **Status**: live CPU, memory, disks, network and the busiest processes.
+- **Doctor**: a short report of things worth knowing, such as a nearly full disk or a startup item whose program is gone. It only reports.
 - **Undo**: anything that costs time or bandwidth to get back is held for 7 days, not deleted.
 - **AI assistants**: a built-in MCP server and plugins for Claude Code, Codex and Gemini CLI. Ask in your own words; anything you could miss stays held.
 - **Private**: no account, no telemetry. Everything runs on your machine.
@@ -70,6 +71,7 @@ dkit purge ~/code --dry-run    # build folders in old projects under ~/code
 dkit uninstall                 # choose an app, see what goes with it (macOS)
 dkit analyze ~                 # explore what is using disk space
 dkit status                    # live system monitor
+dkit doctor                    # a few checks worth knowing about; changes nothing
 dkit undo                      # put back what the last run is holding
 dkit history                   # past runs and what can still be undone
 dkit keep add ~/code/client    # never touch this folder

@@ -30,6 +30,7 @@ These only read:
 
 ```sh
 dkit status --json
+dkit doctor --json
 dkit analyze <path> --json
 dkit clean --dry-run --json
 dkit clean --rules --json
@@ -227,6 +228,8 @@ Only use `--release` or `dkit release` when the person asks for the space to be 
 `dkit release --yes --json` prints an array of `{ "run_id", "bytes", "items" }`, one per run released.
 
 `dkit status --json` has `host`, `cpu`, `memory`, `disks`, `networks`, `process_count` and `top_processes`.
+
+`dkit doctor --json` has `checked_unix`, `checks` and `limits`. Each check has `id`, `title`, `state` (`ok`, `note` or `unknown`), `summary`, `items` and `advice`. The exit code is `0` whatever the checks say. See [Doctor](commands/doctor.md#output).
 
 `dkit analyze --json` has `root`, `total_bytes`, `file_count`, `dir_count`, `unreadable`, `entries` and `largest_files`. `entries` are the direct children of `root`, largest first.
 
