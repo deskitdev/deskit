@@ -496,10 +496,13 @@ fn the_agent_skill_and_llms_txt_only_name_things_that_exist() {
                 .take_while(|c| c.is_ascii_lowercase() || *c == '-')
                 .collect();
             // `---` and a bare `--` are punctuation, not options.
+            // Options of the programs that install Deskit, not of dkit.
+            let of_another_tool = ["--git", "--marketplace"].contains(&option.as_str());
             if option
                 .chars()
                 .nth(2)
                 .is_some_and(|c| c.is_ascii_lowercase())
+                && !of_another_tool
             {
                 assert!(
                     help.contains(&option),
@@ -653,4 +656,72 @@ fn help_leads_with_the_name_and_ends_with_examples_that_are_real() {
     );
     // The banner belongs to the top level only.
     assert!(!home.ok(&["clean", "--help"]).contains("deskit.dev"));
+}
+
+/// The files that let an assistant install Deskit are read by nothing else
+/// here, so a slip in one would only show up for someone installing it.
+#[test]
+fn every_agent_package_starts_the_real_server_and_ships_the_skill() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+    let json = |file: &str| -> Value { serde_json::from_str(&text(file)).unwrap() };
+
+    // Each assistant has its own manifest; all must start this binary's own
+    // `mcp` command, under the same plugin name.
+    let manifests = [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        "gemini-extension.json",
+    ];
+    for file in manifests {
+        let manifest = json(file);
+        assert_eq!(manifest["name"], "deskit", "{file}");
+        let server = &manifest["mcpServers"]["deskit"];
+        assert_eq!(server["command"], "dkit", "{file}");
+        assert_eq!(server["args"], serde_json::json!(["mcp"]), "{file}");
+        // A version, where one is given, is the version of the program.
+        if let Some(version) = manifest.get("version") {
+            assert_eq!(version, env!("CARGO_PKG_VERSION"), "{file}");
+        }
+    }
+    let home = Home::new();
+    assert!(
+        home.ok(&["mcp", "--help"])
+            .contains("Model Context Protocol")
+    );
+
+    // Installing fails unless a listing and its plugin agree on the name,
+    // and each listing must point at the folder that holds `skills/`.
+    let claude = &json(".claude-plugin/marketplace.json")["plugins"][0];
+    assert_eq!(
+        (&claude["name"], &claude["source"]),
+        (&"deskit".into(), &"./".into())
+    );
+    let codex = &json(".agents/plugins/marketplace.json")["plugins"][0];
+    assert_eq!(
+        (&codex["name"], &codex["source"]["path"]),
+        (&"deskit".into(), &"./".into())
+    );
+    assert_eq!(json(".codex-plugin/plugin.json")["skills"], "./skills/");
+
+    // One copy of the skill, where every one of them looks for it, and
+    // within the limits the Agent Skills format sets.
+    let skill = text("skills/deskit/SKILL.md");
+    let front = skill.split("---").nth(1).unwrap();
+    assert!(front.contains("\nname: deskit\n"), "must match its folder");
+    let description = front.split("description: ").nth(1).unwrap().trim();
+    assert!((1..=1024).contains(&description.chars().count()));
+
+    // A root `.mcp.json` would offer the server, against the real home, to
+    // anyone who opens this repository in an assistant.
+    assert!(!root.join(".mcp.json").exists() && !root.join("mcp.json").exists());
+
+    // No address to scrape: a name and a profile link only.
+    let listings = [
+        ".claude-plugin/marketplace.json",
+        ".agents/plugins/marketplace.json",
+    ];
+    for file in manifests.iter().chain(&listings) {
+        assert!(!text(file).contains('@'), "{file}");
+    }
 }

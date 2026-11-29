@@ -1,0 +1,16 @@
+{
+  "name": "deskit",
+  "description": "Deskit: clean, analyze and monitor your computer, with an AI assistant doing the looking.",
+  "owner": {
+    "name": "Md Obydullah"
+  },
+  "plugins": [
+    {
+      "name": "deskit",
+      "source": "./",
+      "description": "Lets Claude see what is using your disk, preview a cleanup, carry it out once you agree, and undo it. Anything you could miss is held for 7 days.",
+      "category": "productivity",
+      "homepage": "https://github.com/deskitdev/deskit"
+    }
+  ]
+}

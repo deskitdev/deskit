@@ -8,10 +8,38 @@ It works with any assistant that supports the [Model Context Protocol](https://m
 
 The assistant starts Deskit itself; you only tell it the command. You never run `dkit mcp` by hand, which is why `dkit --help` does not list it among the commands.
 
+`dkit` has to be installed and on your `PATH` first. Everything below sets an assistant up to use it; none of it installs it.
+
+### As a plugin
+
+A plugin sets up the server and adds a skill that teaches the assistant how to use Deskit.
+
 Claude Code:
 
 ```sh
-claude mcp add deskit -- dkit mcp
+claude plugin install deskit --marketplace deskitdev/deskit
+```
+
+Or inside a session: `/plugin marketplace add deskitdev/deskit`, then `/plugin install deskit@deskit`.
+
+Codex:
+
+```sh
+codex plugin marketplace add deskitdev/deskit
+codex plugin add deskit@deskit
+```
+
+Gemini CLI (written to its documented format, not yet tried in Gemini itself):
+
+```sh
+gemini extensions install https://github.com/deskitdev/deskit
+```
+
+### The server alone
+
+```sh
+claude mcp add deskit -- dkit mcp     # Claude Code
+codex mcp add deskit -- dkit mcp      # Codex
 ```
 
 Claude Desktop and other clients that use a JSON settings file:

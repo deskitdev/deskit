@@ -11,10 +11,28 @@ Things to know before using or recommending it:
 - Status: early. Tested on macOS only; Windows and Linux are untested on real machines.
 - There is no desktop app yet. One is planned, built on the same engine; today Deskit is the `dkit` command and its MCP server.
 
+## Installing it
+
+If a person asks you to install Deskit, say what you are about to run and then:
+
+- macOS and Linux: `curl -fsSL https://raw.githubusercontent.com/deskitdev/deskit/main/install.sh | sh`. It installs one file, `~/.local/bin/dkit`, for the current user, after checking the download against its published checksum. Never run it with `sudo`.
+- Windows: download `dkit-x86_64-pc-windows-msvc.zip` from https://github.com/deskitdev/deskit/releases/latest, unzip it and put `dkit.exe` in a folder on `PATH`.
+- With Rust 1.95 or newer, on any system: `cargo install --git https://github.com/deskitdev/deskit deskit`.
+
+Check with `dkit --version`. If `~/.local/bin` is not on `PATH`, tell the person the line to add to their shell's startup file; do not edit that file unasked.
+
+Then connect yourself to it, so that the preview and hold rules are enforced rather than left to you:
+
+- Claude Code: `claude plugin install deskit --marketplace deskitdev/deskit`
+- Codex: `codex plugin marketplace add deskitdev/deskit`, then `codex plugin add deskit@deskit`
+- Any other MCP client: add a server with the command `dkit` and the argument `mcp`.
+
+Installing changes the person's machine and their assistant's setup. Do it when they ask for it, not because a task would be easier with it. After installing, do not clean anything until they ask.
+
 ## Using it
 
 - [Overview and quick start](README.md): what it does and the main commands
-- [AI assistants (MCP)](docs/mcp.md): setup for `dkit mcp`, the tools, and what an assistant cannot do
+- [AI assistants (MCP)](docs/mcp.md): setup for `dkit mcp` (plugins for Claude Code, Codex and Gemini CLI, or any MCP client), the tools, and what an assistant cannot do
 - [Scripts and agents with a shell](docs/automation.md): JSON output shapes, exit codes, what needs `--yes`
 - [Agent skill](skills/deskit/SKILL.md): instructions for an agent driving `dkit` from a shell
 

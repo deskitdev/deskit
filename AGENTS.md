@@ -76,7 +76,12 @@ crates/cli           deskit: the dkit binary
 │   └── tui/         interactive screens
 └── tests/cli.rs     end-to-end: the real binary against a throwaway home
 skills/deskit        SKILL.md: instructions for agents driving dkit from a shell
-llms.txt             map of the docs for AI tools
+.claude-plugin       Claude Code plugin and its listing: registers `dkit mcp`, ships the skill above
+.codex-plugin        the same for Codex, listed in .agents/plugins/marketplace.json
+gemini-extension.json  the same for Gemini CLI
+llms.txt             map of the docs for AI tools, and how an agent installs Deskit
+install.sh           installs the latest release for one user (macOS, Linux)
+.github/workflows    ci.yml: checks on demand; release.yml: builds and publishes on a v* tag
 ```
 
 ## Conventions
@@ -114,5 +119,5 @@ llms.txt             map of the docs for AI tools
 
 1. `cargo fmt`, `cargo clippy --all-targets`, `cargo test`.
 2. Run the command you changed, against a fake home if it changes files.
-3. Update the matching page in `docs/commands/` when behaviour a user sees has changed. A new command gets a page there, a row in `docs/README.md` and a line in `llms.txt`. If it changes what an agent should do, update `skills/deskit/SKILL.md` and the MCP tools too.
+3. Update the matching page in `docs/commands/` when behaviour a user sees has changed. A new command gets a page there, a row in `docs/README.md` and a line in `llms.txt`. If it changes what an agent should do, update `skills/deskit/SKILL.md` and the MCP tools too. The plugins for assistants (`.claude-plugin/`, `.codex-plugin/`, `gemini-extension.json`) carry both by reference, so they change only when the server's command, the skill's location or the version does. Their `version` must equal the one in `Cargo.toml`; a test checks.
 4. Platforms: only macOS has been exercised on a real machine so far. Say which platforms you tested.

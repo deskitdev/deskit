@@ -910,6 +910,44 @@ mod tests {
     use super::super::tests::{Home, tool};
     use super::*;
 
+    /// The page people read to decide whether to trust an assistant with
+    /// this must list exactly the tools the server offers, and say truthfully
+    /// which of them change files.
+    #[test]
+    fn the_mcp_page_lists_every_tool_and_no_others() {
+        let page = include_str!("../../../../docs/mcp.md");
+        let rows: Vec<(&str, &str)> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `"))
+            .filter_map(|line| {
+                let (name, rest) = line.split_once('`')?;
+                Some((name, rest.rsplit('|').nth(1)?.trim()))
+            })
+            .collect();
+
+        let documented: Vec<&str> = rows.iter().map(|(name, _)| *name).collect();
+        let offered: Vec<&str> = TOOLS.iter().map(|tool| tool.name).collect();
+        for name in &offered {
+            assert!(documented.contains(name), "docs/mcp.md is missing `{name}`");
+        }
+        for name in &documented {
+            assert!(
+                offered.contains(name),
+                "docs/mcp.md lists `{name}`, not a tool"
+            );
+        }
+        assert_eq!(documented.len(), offered.len(), "a tool is listed twice");
+
+        for (name, changes) in rows {
+            let tool = TOOLS.iter().find(|tool| tool.name == name).unwrap();
+            assert_eq!(
+                changes.starts_with("Yes"),
+                tool.changes_files,
+                "docs/mcp.md is wrong about whether `{name}` changes files"
+            );
+        }
+    }
+
     /// A cache every platform's built-in rules clean by default.
     fn app_cache() -> &'static str {
         if cfg!(target_os = "macos") {

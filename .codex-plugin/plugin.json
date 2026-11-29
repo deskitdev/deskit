@@ -1,0 +1,27 @@
+{
+  "name": "deskit",
+  "version": "0.1.0",
+  "description": "See what is using the disk, preview a cleanup, carry it out once you agree, and undo it. Needs the dkit command installed.",
+  "author": {
+    "name": "Md Obydullah",
+    "url": "https://github.com/mdobydullah"
+  },
+  "homepage": "https://github.com/deskitdev/deskit",
+  "repository": "https://github.com/deskitdev/deskit",
+  "license": "GPL-3.0-or-later",
+  "keywords": ["cleanup", "disk", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": {
+    "deskit": {
+      "command": "dkit",
+      "args": ["mcp"]
+    }
+  },
+  "interface": {
+    "displayName": "Deskit",
+    "shortDescription": "Disk cleanup with a preview and an undo",
+    "developerName": "Md Obydullah",
+    "category": "Productivity",
+    "websiteURL": "https://github.com/deskitdev/deskit"
+  }
+}

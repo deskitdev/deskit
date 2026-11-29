@@ -1,0 +1,20 @@
+{
+  "name": "deskit",
+  "interface": {
+    "displayName": "Deskit"
+  },
+  "plugins": [
+    {
+      "name": "deskit",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
