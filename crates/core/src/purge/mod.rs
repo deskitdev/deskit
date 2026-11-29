@@ -12,6 +12,7 @@
 
 mod kinds;
 mod location;
+mod saved;
 
 use std::collections::HashSet;
 use std::fs;
@@ -23,6 +24,7 @@ use serde::Serialize;
 pub use self::kinds::{KINDS, Kind};
 use self::location::SYSTEM_TOP;
 pub(crate) use self::location::location;
+pub use self::saved::{SavedFolders, Unusable};
 use crate::env::{Env, below, real_path};
 use crate::fsutil::measure;
 use crate::held::{Hold, Outcome, Recovery, Store, Target, execute_checked, unmoved};
@@ -148,14 +150,8 @@ pub fn plan_with_progress(
     on_dir: &mut dyn FnMut(&Path),
 ) -> Result<Plan> {
     let mut real_roots = Vec::new();
-    for root in roots {
-        let real = real_path(root).map_err(|_| Error::NotFound(root.clone()))?;
-        if !real.is_dir() {
-            return Err(Error::NotADirectory(root.clone()));
-        }
-        if !real.starts_with(env.home()) {
-            return Err(Error::OutsideHome(root.clone()));
-        }
+    for path in roots {
+        let real = root(env, path)?;
         if !real_roots.contains(&real) {
             real_roots.push(real);
         }
@@ -170,6 +166,12 @@ pub fn plan_with_progress(
         skipped: Vec::new(),
         unreadable: Vec::new(),
     };
+    log::debug!(
+        "purge: looking in {:?}, {} levels deep, for projects idle {} days",
+        real_roots,
+        options.max_depth,
+        options.min_idle_days
+    );
     // One starting folder may sit inside another.
     let mut seen: HashSet<PathBuf> = HashSet::new();
 
@@ -199,7 +201,13 @@ pub fn plan_with_progress(
                 if let Some(kind) = Kind::named(&name) {
                     // Never entered, whether or not it qualifies: what is
                     // inside a build folder belongs to that folder.
-                    if kind.matches(&path) && seen.insert(path.clone()) {
+                    if !kind.matches(&path) {
+                        log::debug!(
+                            "purge: {} is named like {} but has no proof a tool made it; left",
+                            path.display(),
+                            kind.id
+                        );
+                    } else if seen.insert(path.clone()) {
                         consider(&mut plan, kind, path, env, options, now);
                     }
                     continue;
@@ -224,6 +232,20 @@ pub fn plan_with_progress(
     Ok(plan)
 }
 
+/// Where `path` really is, when it is a folder purge may search: one that
+/// exists, inside the home folder. Every starting folder passes through
+/// here, whether it was typed or saved earlier.
+pub(crate) fn root(env: &Env, path: &Path) -> Result<PathBuf> {
+    let real = real_path(path).map_err(|_| Error::NotFound(path.to_path_buf()))?;
+    if !real.is_dir() {
+        return Err(Error::NotADirectory(path.to_path_buf()));
+    }
+    if !real.starts_with(env.home()) {
+        return Err(Error::OutsideHome(path.to_path_buf()));
+    }
+    Ok(real)
+}
+
 /// Adds a recognised folder to the plan, as found or as skipped.
 fn consider(
     plan: &mut Plan,
@@ -235,6 +257,7 @@ fn consider(
 ) {
     let refused = location(env, &path).err().or_else(|| env.kept(&path));
     if let Some(reason) = refused {
+        log::debug!("purge: {} skipped: {reason}", path.display());
         plan.skipped.push(Skipped {
             path,
             reason: reason.to_string(),
@@ -252,6 +275,17 @@ fn consider(
         .map(|idle| idle.as_secs() / 86_400);
     let selected = options.min_idle_days == 0
         || idle_days.is_some_and(|days| days >= u64::from(options.min_idle_days));
+    log::debug!(
+        "purge: {} is {}, project idle {:?} days, {}",
+        path.display(),
+        kind.id,
+        idle_days,
+        if selected {
+            "selected"
+        } else {
+            "listed only: active too recently"
+        }
+    );
     plan.found.push(Found {
         kind: kind.id,
         name: kind.name,

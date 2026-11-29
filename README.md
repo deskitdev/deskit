@@ -31,7 +31,7 @@
 - **Doctor**: a short report of things worth knowing, such as a nearly full disk or a startup item whose program is gone. It only reports.
 - **Undo**: anything that costs time or bandwidth to get back is held for 7 days, not deleted.
 - **AI assistants**: a built-in MCP server and plugins for Claude Code, Codex and Gemini CLI. Ask in your own words; anything you could miss stays held.
-- **Private**: no account, no telemetry. Everything runs on your machine.
+- **Private**: no account, no telemetry. Everything runs on your machine, and the network is only used when you run `dkit update`.
 
 > Early version. Tested on macOS only so far. The Windows and Linux code and rules exist and pass the tests, but have not been run on real machines.
 
@@ -53,7 +53,7 @@ Or with the install script:
 curl -fsSL https://raw.githubusercontent.com/deskitdev/deskit/main/install.sh | sh
 ```
 
-The script puts one file, `dkit`, in `~/.local/bin`, after checking the download against its published checksum. No administrator rights. To remove Deskit, delete that file.
+The script puts one file, `dkit`, in `~/.local/bin`, after checking the download against its published checksum. No administrator rights. `dkit update` brings it up to date and `dkit remove` takes it off again.
 
 **Windows**: download `dkit-x86_64-pc-windows-msvc.zip` from [Releases](https://github.com/deskitdev/deskit/releases/latest), unzip it, and put `dkit.exe` on your `PATH`.
 
@@ -70,6 +70,7 @@ dkit                           # a menu of everything below
 dkit clean --dry-run           # what a clean would remove; changes nothing
 dkit clean                     # review the list, untick what stays, confirm
 dkit purge ~/code --dry-run    # build folders in old projects under ~/code
+dkit purge folders add ~/code  # save it, so a bare `dkit purge` looks there
 dkit uninstall                 # choose an app, see what goes with it (macOS)
 dkit installers --dry-run      # installer files you have finished with
 dkit analyze ~                 # explore what is using disk space
@@ -80,9 +81,11 @@ dkit history                   # past runs and what can still be undone
 dkit keep add ~/code/client    # never touch this folder
 dkit release                   # delete what is held now; ends undo
 dkit completion zsh            # print tab completion for your shell
+dkit update                    # replace dkit with the latest release
+dkit remove                    # remove Deskit itself; shows the list first
 ```
 
-In a terminal these open an interactive view. Piped, or with `--plain` or `--json`, they print once and exit. Each command has its own page in the [docs](https://deskit.dev/docs), also kept in this repository under [`docs/`](docs/README.md).
+In a terminal these open an interactive view. Piped, or with `--plain` or `--json`, they print once and exit. `dkit status --json --watch` keeps printing, one line per sample. Add `--debug` to any command for a log to attach to a bug report. Each command has its own page in the [docs](https://deskit.dev/docs), also kept in this repository under [`docs/`](docs/README.md).
 
 ## Safety
 

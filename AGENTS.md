@@ -36,11 +36,17 @@ This program moves and deletes files on real machines. These rules are not negot
 
 6. **Installers has its own limits too, in [`installers/`](crates/core/src/installers).** It works in Downloads and Desktop, where clean may never go, so it takes only an ordinary file at the top of one of those two folders whose name ends like a known kind of installer and whose content proves it is one. Never add a kind that a name alone can match, or one whose content cannot be told from something a person keeps (`.exe`, `.zip`, `.iso`). Check each signature against a real file of that type, and test the near misses. Installers are always held: it has no way to free one at once, and must not gain one.
 
-7. **The MCP server must not gain a way to make a removal final.** In [`mcp/tools.rs`](crates/cli/src/mcp/tools.rs): no release tool, no way to skip holding, no way to shorten the keep list, and removing only by a token from a preview. A test enforces the first three; keep it passing rather than editing it.
+7. **The MCP server must not gain a way to make a removal final.** In [`mcp/tools.rs`](crates/cli/src/mcp/tools.rs): no release tool, no way to skip holding, no way to shorten the keep list, and removing only by a token from a preview. A test enforces the first three; keep it passing rather than editing it. The same test keeps out any tool that updates or removes Deskit itself, and nothing there may edit the saved purge folders.
 
 8. **Cleanup rules, purge kinds and installer kinds come from first-hand observation.** Do not copy code or rule lists from other cleanup tools. Describe where you verified a location in the pull request.
 
 9. **Ask before every commit or pull request,** and add no AI attribution to either. Commit messages are short: a Conventional Commits subject, and a few terse bullets only when the reason is not obvious from the diff.
+
+10. **`update` and `remove` act on the program that is running.** Never run either with the `dkit` in `target/` or with one that is installed. Copy the binary into a scratch folder and run that copy, with a fake `HOME` and `TMPDIR`, and for `update` with `DESKIT_DOWNLOAD_BASE` pointing at a folder of release files made for the purpose. Tests do the same.
+
+11. **Nothing but [`update/`](crates/core/src/update) uses the network,** and only when `dkit update` is typed. No command may look for updates by itself, no test may download anything, and no HTTP or TLS crate is to be added: the download is the system's `curl`, run by its full path. A download that cannot be checked against its published checksum is refused, never only warned about.
+
+12. **Remove has its own limits, in [`remove/`](crates/core/src/remove).** It is the one command that deletes without holding first, because holding is what it deletes. It takes only entries it can name, directly inside Deskit's data folder, never through a link, and the program only when it stands on its own. A new file of Deskit's own is named by the code that writes it and added to `owned()` there, not spelled a second time.
 
 ## Layout
 
@@ -49,6 +55,7 @@ crates/core          deskit-core: all logic. No UI, no printing.
 ├── rules/*.toml     cleanup rules, one file per OS
 └── src/
     ├── env.rs       Env: home, known locations, the keep list as loaded
+    ├── install.rs   how this copy of dkit got here: on its own, Homebrew, cargo, a build
     ├── status.rs    system monitoring
     ├── program.rs   runs one of the system's own tools, with a time limit
     ├── plist.rs     reads property lists through plutil
@@ -74,16 +81,23 @@ crates/core          deskit-core: all logic. No UI, no printing.
     ├── purge/       build folders inside projects
     │   ├── mod.rs       plan() and execute()
     │   ├── kinds.rs     the folder kinds and the proof each needs
-    │   └── location.rs  where a build folder may be
+    │   ├── location.rs  where a build folder may be
+    │   └── saved.rs     the folders saved for a purge that names none
     ├── installers/  installer files in Downloads and Desktop
     │   ├── mod.rs       plan() and execute(); always held
     │   ├── kinds.rs     the file kinds and the content each must show
     │   └── location.rs  where an installer file may be
-    └── uninstall/   an app with what it left behind (macOS)
-        └── mod.rs       list(), plan(), location(), execute()
+    ├── uninstall/   an app with what it left behind (macOS)
+    │   └── mod.rs       list(), plan(), location(), execute()
+    ├── update/      a newer dkit: the only code that uses the network
+    │   ├── mod.rs       fetch(): download, checksum, unpack, try; replace(): the rename
+    │   └── version.rs   which of two versions is the newer
+    └── remove/      Deskit itself: its own files and, where it is ours, the program
+        └── mod.rs       plan() and execute(): only entries it can name
 crates/cli           deskit: the dkit binary
 ├── src/
 │   ├── main.rs      arguments, dispatch, JSON shapes
+│   ├── debug.rs     the `--debug` logger: stderr, or a file while a screen is open
 │   ├── mcp/         `dkit mcp`: the server for AI assistants and its tools
 │   ├── plain/       one-shot text reports
 │   └── tui/         interactive screens
@@ -102,6 +116,7 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 ## Conventions
 
 - **Core returns data and never prints.** New features go into `crates/core` first, then get a thin layer in the CLI.
+- **Core explains itself with `log::debug!`, which costs nothing until `--debug` is given.** A line is for a bug report: what was considered, and why a thing was skipped, refused or moved. One per decision, not one per file looked at. The CLI's own logger in `debug.rs` is the only place that writes them out.
 - **A command that removes files gets its own folder in core** with its own limits, and moves things only through `held::execute_checked`. It never deletes in place.
 - **Every result type derives `Serialize`**, and every command supports `--json`.
 - **Rendering is pure.** Text reports return a `String`; interactive screens draw from state. Both are tested without a terminal (`Style::plain()`, ratatui's `TestBackend`).
@@ -134,5 +149,5 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 
 1. `cargo fmt`, `cargo clippy --all-targets`, `cargo test`.
 2. Run the command you changed, against a fake home if it changes files.
-3. Update the matching page in `docs/commands/` when behaviour a user sees has changed. A new command gets a page there, a row in `docs/README.md` and a line in `llms.txt`. If it changes what an agent should do, update `skills/deskit/SKILL.md` and the MCP tools too. The plugins for assistants (`.claude-plugin/`, `.codex-plugin/`, `gemini-extension.json`) carry both by reference, so they change only when the server's command, the skill's location or the version does. Their `version` must equal the one in `Cargo.toml`; a test checks.
+3. Update the matching page in `docs/commands/` when behaviour a user sees has changed. Options every command takes are described in `docs/README.md`. A new command gets a page there, a row in `docs/README.md` and a line in `llms.txt`. If it changes what an agent should do, update `skills/deskit/SKILL.md` and the MCP tools too. The plugins for assistants (`.claude-plugin/`, `.codex-plugin/`, `gemini-extension.json`) carry both by reference, so they change only when the server's command, the skill's location or the version does. Their `version` must equal the one in `Cargo.toml`; a test checks.
 4. Platforms: only macOS has been exercised on a real machine so far. Say which platforms you tested.

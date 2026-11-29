@@ -129,6 +129,7 @@ pub fn plan(env: &Env, options: &Options, now: SystemTime) -> Plan {
             continue;
         };
         if !meta.is_dir() {
+            log::debug!("installers: {} is not a real folder", folder.display());
             plan.skipped.push(Skipped {
                 path: folder,
                 reason: "is not a real folder, so it was not looked in".into(),
@@ -137,11 +138,13 @@ pub fn plan(env: &Env, options: &Options, now: SystemTime) -> Plan {
         }
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
-            Err(_) => {
+            Err(e) => {
+                log::debug!("installers: cannot read {}: {e}", folder.display());
                 plan.unreadable.push(folder);
                 continue;
             }
         };
+        log::debug!("installers: looking at the top of {}", folder.display());
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
@@ -182,6 +185,7 @@ fn consider(
         .or_else(|| refusal(kind, &path))
         .or_else(|| env.kept(&path));
     if let Some(reason) = refused {
+        log::debug!("installers: {} skipped: {reason}", path.display());
         plan.skipped.push(Skipped {
             path,
             reason: reason.to_string(),
@@ -198,6 +202,17 @@ fn consider(
         .map(|age| age.as_secs() / 86_400);
     let selected = options.min_age_days == 0
         || age_days.is_some_and(|days| days >= u64::from(options.min_age_days));
+    log::debug!(
+        "installers: {} is {}, arrived {:?} days ago, {}",
+        path.display(),
+        kind.id,
+        age_days,
+        if selected {
+            "selected"
+        } else {
+            "listed only: too recent"
+        }
+    );
     plan.found.push(Found {
         kind: kind.id,
         name: kind.name,

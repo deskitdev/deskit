@@ -284,14 +284,30 @@ pub fn plan(app: &App, others: &[App], env: &Env) -> Plan {
         unreadable: Vec::new(),
     };
     let removable = app.blocked.is_none();
+    log::debug!(
+        "uninstall: planning {} ({}) at {}; blocked: {:?}",
+        app.name,
+        app.bundle_id,
+        app.path.display(),
+        app.blocked
+    );
     let mut add = |path: PathBuf, what: &'static str, matched: Match, recovery: Recovery| {
         let Ok(meta) = path.symlink_metadata() else {
             return;
         };
         // A link is left alone: what it points to is not ours to judge.
         if meta.file_type().is_symlink() || env.kept(&path).is_some() {
+            log::debug!(
+                "uninstall: {} left: {}",
+                path.display(),
+                env.kept(&path).unwrap_or("is a symbolic link")
+            );
             return;
         }
+        log::debug!(
+            "uninstall: {} found under {what}, matched by {matched:?}",
+            path.display()
+        );
         plan.items.push(Item {
             bytes: measure(&path).bytes,
             is_dir: meta.is_dir(),

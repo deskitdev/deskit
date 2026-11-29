@@ -7,9 +7,11 @@ pub mod clean;
 pub mod doctor;
 pub mod installers;
 pub mod purge;
+pub mod remove;
 pub mod runs;
 pub mod status;
 pub mod uninstall;
+pub mod update;
 
 use std::fmt::Write;
 use std::io::IsTerminal;

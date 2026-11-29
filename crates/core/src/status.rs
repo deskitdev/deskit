@@ -1,12 +1,13 @@
 //! System health: one-off snapshots and continuous sampling.
 
 use std::cmp::Ordering;
-use std::time::Instant;
+use std::ops::ControlFlow;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sysinfo::{Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks, ProcessesToUpdate, System};
 
-use crate::Result;
+use crate::{Error, Result};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
@@ -237,8 +238,60 @@ pub fn snapshot(top_processes: usize) -> Result<Snapshot> {
     Ok(monitor.sample(top_processes, ProcessSort::Cpu))
 }
 
-/// The disk that holds `path`, for showing free space next to an action that
-/// changes it. `None` when no mounted disk contains the path.
+/// How often [`watch`] samples when the caller does not say. The dashboard
+/// refreshes every second for a person watching it; a stream that is logged
+/// or fed to a program is read less closely, and at this pace an hour is
+/// 1,800 lines.
+pub const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The longest gap [`watch`] accepts, so that a mistyped number is refused
+/// instead of sleeping for years.
+const WATCH_INTERVAL_MAX: Duration = Duration::from_secs(86_400);
+
+/// Turns a number of seconds into a sampling interval for [`watch`].
+///
+/// Anything shorter than [`MIN_SAMPLE_INTERVAL`] is refused: CPU load is
+/// the change between two readings of the system's counters, and closer
+/// together than that the system has nothing new to report, so the figures
+/// would be wrong rather than fresh.
+pub fn watch_interval(seconds: f64) -> Result<Duration> {
+    let allowed = MIN_SAMPLE_INTERVAL.as_secs_f64()..=WATCH_INTERVAL_MAX.as_secs_f64();
+    if !seconds.is_finite() || !allowed.contains(&seconds) {
+        return Err(Error::InvalidInterval {
+            least: MIN_SAMPLE_INTERVAL.as_secs_f64(),
+            most: WATCH_INTERVAL_MAX.as_secs(),
+        });
+    }
+    Ok(Duration::from_secs_f64(seconds))
+}
+
+/// Samples the system every `interval` and hands each snapshot to
+/// `on_sample`, until that says to stop.
+///
+/// The first snapshot comes after [`MIN_SAMPLE_INTERVAL`], exactly as
+/// [`snapshot`] takes it, so its CPU load and network speeds are real
+/// measurements over that short window and not zeros. Every later one
+/// covers the interval since the one before.
+pub fn watch(
+    top_processes: usize,
+    interval: Duration,
+    on_sample: &mut dyn FnMut(&Snapshot) -> ControlFlow<()>,
+) -> Result<()> {
+    let mut monitor = Monitor::new()?;
+    let mut due = Instant::now() + MIN_SAMPLE_INTERVAL;
+    loop {
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        let snap = monitor.sample(top_processes, ProcessSort::Cpu);
+        if on_sample(&snap).is_break() {
+            return Ok(());
+        }
+        // Counted from when the sample was due, not from when handling it
+        // finished, so the pace does not drift. A reader that falls behind
+        // gets the next sample at once and the pace starts again from there.
+        due = (due + interval).max(Instant::now());
+    }
+}
+
 /// The program file of every running process that reveals one.
 pub fn running_programs() -> Result<Vec<std::path::PathBuf>> {
     let mut sys = System::new()?;
@@ -250,6 +303,8 @@ pub fn running_programs() -> Result<Vec<std::path::PathBuf>> {
         .collect())
 }
 
+/// The disk that holds `path`, for showing free space next to an action that
+/// changes it. `None` when no mounted disk contains the path.
 pub fn disk_for(path: &std::path::Path) -> Result<Option<Disk>> {
     let disks = Disks::new_with_refreshed_list()?;
     Ok(disks
@@ -292,6 +347,44 @@ mod tests {
         assert!(snap.top_processes.len() <= 3);
         assert!(snap.process_count >= snap.top_processes.len());
         assert!(snap.disks.iter().all(|d| d.used_bytes <= d.total_bytes));
+    }
+
+    #[test]
+    fn watching_hands_over_samples_at_the_pace_asked_for_until_told_to_stop() {
+        let interval = watch_interval(0.25).unwrap();
+        let started = Instant::now();
+        let mut times = Vec::new();
+        watch(2, interval, &mut |snap| {
+            assert!(snap.cpu.cores > 0 && snap.top_processes.len() <= 2);
+            times.push(started.elapsed());
+            if times.len() == 3 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+        assert_eq!(times.len(), 3);
+        // The first comes as soon as a reading means something, the rest
+        // an interval apart.
+        assert!(times[0] >= MIN_SAMPLE_INTERVAL && times[0] < interval * 3);
+        assert!(times[2] >= MIN_SAMPLE_INTERVAL + interval * 2);
+    }
+
+    #[test]
+    fn intervals_too_short_to_measure_or_not_numbers_are_refused() {
+        assert_eq!(watch_interval(2.0).unwrap(), Duration::from_secs(2));
+        assert_eq!(watch_interval(0.5).unwrap(), Duration::from_millis(500));
+        assert_eq!(
+            watch_interval(MIN_SAMPLE_INTERVAL.as_secs_f64()).unwrap(),
+            MIN_SAMPLE_INTERVAL
+        );
+        assert!(watch_interval(86_400.0).is_ok());
+        for bad in [0.0, -1.0, 0.01, 86_401.0, f64::NAN, f64::INFINITY] {
+            let error = watch_interval(bad).unwrap_err().to_string();
+            assert!(error.contains("--interval"), "{bad}: {error}");
+        }
+        assert!(WATCH_INTERVAL >= MIN_SAMPLE_INTERVAL);
     }
 
     #[test]

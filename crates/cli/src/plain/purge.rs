@@ -1,17 +1,18 @@
 //! The `dkit purge --dry-run` report and the list of what purge looks for.
 
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use deskit_core::format;
 use deskit_core::held::{HOLD_PERIOD, Hold};
-use deskit_core::purge::{Found, Kind, Plan};
+use deskit_core::purge::{Found, Kind, Plan, Unusable};
 use deskit_core::status::Disk;
 
 use super::clean::recovery;
 use super::{
     ROW_BAR, Style, dir_mark, fraction, idle_text, more_line, plural, size_row, squeeze, tilde,
+    wrap,
 };
 
 pub struct Context<'a> {
@@ -21,6 +22,117 @@ pub struct Context<'a> {
     pub elapsed: Option<Duration>,
     /// The disk the home folder is on, to show free space before and after.
     pub disk: Option<&'a Disk>,
+    /// Set when no folder was named and the saved ones were searched.
+    pub saved: Option<&'a [Unusable]>,
+}
+
+/// Which saved folders were searched and which could not be. Said whenever
+/// the saved list decided where a purge looked, since nobody typed it.
+pub fn render_saved(roots: &[PathBuf], unusable: &[Unusable], home: &Path, style: Style) -> String {
+    let mut out = String::new();
+    let room = style.width.saturating_sub(4);
+    let names: Vec<String> = roots.iter().map(|root| tilde(root, home)).collect();
+    let text = format!("Looked in your saved folders: {}", names.join(", "));
+    for line in wrap(&text, room) {
+        let _ = writeln!(out, "  {}", style.dim(&line));
+    }
+    for folder in unusable {
+        let text = format!(
+            "Not searched: {} ({})",
+            tilde(&folder.path, home),
+            reason_only(&folder.reason)
+        );
+        for line in wrap(&text, room) {
+            let _ = writeln!(out, "  {}", style.warn(&line));
+        }
+    }
+    let _ = writeln!(out);
+    out
+}
+
+/// The reason without the path that follows it, which is already shown.
+fn reason_only(reason: &str) -> &str {
+    reason.split(": ").next().unwrap_or(reason)
+}
+
+pub struct FoldersReport<'a> {
+    /// The list as it now stands.
+    pub paths: &'a [PathBuf],
+    pub added: &'a [PathBuf],
+    pub removed: &'a [PathBuf],
+    /// Paths given that changed nothing.
+    pub unchanged: &'a [PathBuf],
+    /// Saved folders that cannot be searched right now.
+    pub unusable: &'a [Unusable],
+    pub home: &'a Path,
+}
+
+/// The `dkit purge folders` report: the list, and what this command did.
+pub fn render_folders(r: &FoldersReport, style: Style) -> String {
+    let mut out = String::new();
+    let o = &mut out;
+    let (title, note) = ("Purge folders", "where purge looks");
+    let _ = writeln!(
+        o,
+        "\n  {}{}{}\n",
+        style.title(title),
+        style.gap(title, note),
+        style.dim(note)
+    );
+
+    let room = style.width.saturating_sub(4);
+    let changes = [
+        ("Added", r.added),
+        ("Removed", r.removed),
+        ("No change", r.unchanged),
+    ];
+    for (what, paths) in changes {
+        for path in paths {
+            let label = format!("{what}  ");
+            let shown = squeeze(&tilde(path, r.home), room.saturating_sub(label.len()));
+            let _ = writeln!(o, "  {}{shown}", style.bold(&label));
+        }
+    }
+    if changes.iter().any(|(_, paths)| !paths.is_empty()) {
+        let _ = writeln!(o);
+    }
+
+    if r.paths.is_empty() {
+        for line in wrap(
+            "No folders are saved. `dkit purge` looks in the folder you are in.",
+            room,
+        ) {
+            let _ = writeln!(o, "  {}", style.dim(&line));
+        }
+        let _ = writeln!(o);
+    } else {
+        for path in r.paths {
+            let gone = r.unusable.iter().find(|folder| &folder.path == path);
+            let note = gone.map_or(String::new(), |folder| {
+                format!("  {}", reason_only(&folder.reason))
+            });
+            let shown = squeeze(
+                &tilde(path, r.home),
+                room.saturating_sub(note.chars().count()),
+            );
+            let _ = writeln!(o, "  {shown}{}", style.warn(&note));
+        }
+        let _ = writeln!(o);
+    }
+
+    for (command, what) in [
+        ("dkit purge folders add <path>", "save a folder to look in"),
+        ("dkit purge folders remove <path>", "stop looking in it"),
+        ("dkit purge", "look in the saved folders"),
+    ] {
+        let _ = writeln!(
+            o,
+            "  {}  {}",
+            style.bold(&format!("{command:<32}")),
+            style.dim(what)
+        );
+    }
+    out
 }
 
 const SELECTED_SHOWN: usize = 12;
@@ -39,6 +151,10 @@ pub fn render(plan: &Plan, ctx: &Context, style: Style) -> String {
         style.gap(title, note),
         style.dim(note)
     );
+
+    if let Some(unusable) = ctx.saved {
+        o.push_str(&render_saved(&plan.roots, unusable, ctx.home, style));
+    }
 
     let (selected, active): (Vec<&Found>, Vec<&Found>) =
         plan.found.iter().partition(|f| f.selected);
@@ -315,6 +431,7 @@ mod tests {
             all,
             elapsed: Some(Duration::from_millis(2_340)),
             disk: None,
+            saved: None,
         }
     }
 
@@ -411,6 +528,7 @@ mod tests {
         plan.found[4].bytes = 3 * GB;
         let context = Context {
             disk: Some(&disk),
+            saved: None,
             ..ctx(false)
         };
         let text = render(&plan, &context, Style::plain());
@@ -418,6 +536,81 @@ mod tests {
             text.contains("Disk / · 100 GB free now → 103 GB after purging"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_preview_from_the_saved_folders_says_where_it_looked() {
+        let mut plan = sample();
+        plan.roots = vec![
+            PathBuf::from("/home/sam/code"),
+            PathBuf::from("/home/sam/work/clients/a/long/way/down/in/some/folders"),
+            PathBuf::from("/home/sam/experiments/with/another/long/name/as/well"),
+        ];
+        let gone = [Unusable {
+            path: PathBuf::from("/home/sam/old"),
+            reason: "path does not exist: /home/sam/old".into(),
+        }];
+        let context = Context {
+            saved: Some(&gone),
+            ..ctx(false)
+        };
+        let text = render(&plan, &context, Style::plain());
+        assert!(
+            text.contains("Looked in your saved folders: ~/code,")
+                && text.contains("Not searched: ~/old (path does not exist)"),
+            "{text}"
+        );
+        assert!(text.find("Looked in").unwrap() < text.find("can be freed").unwrap());
+        for line in text.lines() {
+            assert!(line.chars().count() <= 80, "too wide: {line}");
+        }
+        // Folders that were named are not repeated back.
+        let text = render(&plan, &ctx(false), Style::plain());
+        assert!(!text.contains("saved folders"), "{text}");
+    }
+
+    #[test]
+    fn the_saved_list_shows_what_changed_and_what_cannot_be_searched() {
+        let paths = [
+            PathBuf::from("/home/sam/code"),
+            PathBuf::from("/home/sam/old"),
+        ];
+        let gone = [Unusable {
+            path: PathBuf::from("/home/sam/old"),
+            reason: "path does not exist: /home/sam/old".into(),
+        }];
+        let report = FoldersReport {
+            paths: &paths,
+            added: &paths[..1],
+            removed: &[PathBuf::from("/home/sam/work")],
+            unchanged: &[],
+            unusable: &gone,
+            home: Path::new("/home/sam"),
+        };
+        let text = render_folders(&report, Style::plain());
+        for expected in [
+            "Purge folders",
+            "Added  ~/code",
+            "Removed  ~/work",
+            "  ~/old  path does not exist",
+            "dkit purge folders add <path>",
+            "dkit purge folders remove <path>",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        let empty = FoldersReport {
+            paths: &[],
+            added: &[],
+            removed: &[],
+            unchanged: &[],
+            unusable: &[],
+            home: Path::new("/home/sam"),
+        };
+        let none = render_folders(&empty, Style::plain());
+        assert!(none.contains("No folders are saved."), "{none}");
+        for line in text.lines().chain(none.lines()) {
+            assert!(line.chars().count() <= 80, "too wide: {line}");
+        }
     }
 
     #[test]

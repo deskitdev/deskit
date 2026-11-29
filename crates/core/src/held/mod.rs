@@ -152,11 +152,20 @@ pub(crate) fn execute_checked(
         });
         match moved {
             Ok(()) => {
+                log::debug!(
+                    "run {id}: moved {} into holding as item {}",
+                    item.original.display(),
+                    item.index
+                );
                 item.status = ItemStatus::Held;
                 outcome.moved_bytes += item.bytes;
                 outcome.moved_count += 1;
             }
             Err(reason) => {
+                log::debug!(
+                    "run {id}: left {} where it was: {reason}",
+                    item.original.display()
+                );
                 outcome.failed.push(Failure {
                     path: item.original.clone(),
                     reason: reason.clone(),
@@ -178,6 +187,12 @@ pub(crate) fn execute_checked(
         outcome.freed_count = freed.items as u64;
         outcome.held_bytes = manifest.held_bytes();
         outcome.held_count = manifest.held_count() as u64;
+        log::debug!(
+            "run {id}: {} moved, {} of them freed at once, {} held ({hold:?})",
+            outcome.moved_count,
+            outcome.freed_count,
+            outcome.held_count
+        );
         outcome.run_id = Some(id);
     }
     Ok(outcome)
@@ -290,7 +305,15 @@ pub fn restore_only(
         }
         if wanted(item) {
             let held = store.item_path(&id, item.index);
-            match put_back(&guard, env, &held, &item.original) {
+            let put = put_back(&guard, env, &held, &item.original);
+            log::debug!(
+                "undo {id}: item {} to {}: {}",
+                item.index,
+                item.original.display(),
+                put.as_ref()
+                    .map_or_else(|reason| reason.as_str(), |()| "put back")
+            );
+            match put {
                 Ok(()) => {
                     item.status = ItemStatus::Restored;
                     restored.restored_bytes += item.bytes;

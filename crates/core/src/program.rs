@@ -29,6 +29,30 @@ pub(crate) fn run<S: AsRef<OsStr>>(
     dir: Option<&Path>,
     limit: Duration,
 ) -> Result<Ran, String> {
+    let started = Instant::now();
+    let ran = run_quietly(program, args, dir, limit);
+    log::debug!(
+        "ran {program} {} in {} ms: {}",
+        args.iter()
+            .map(|arg| arg.as_ref().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" "),
+        started.elapsed().as_millis(),
+        match &ran {
+            Ok(ran) if ran.success => "ok",
+            Ok(_) => "it reported failure",
+            Err(reason) => reason.as_str(),
+        }
+    );
+    ran
+}
+
+fn run_quietly<S: AsRef<OsStr>>(
+    program: &str,
+    args: &[S],
+    dir: Option<&Path>,
+    limit: Duration,
+) -> Result<Ran, String> {
     let name = Path::new(program)
         .file_name()
         .map_or_else(|| program.to_string(), |n| n.to_string_lossy().into_owned());

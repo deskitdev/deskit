@@ -6,9 +6,34 @@ Removes build and dependency folders from projects you have not touched lately: 
 dkit purge --dry-run         # see what could be removed under this folder; changes nothing
 dkit purge                   # review, untick what should stay, confirm
 dkit purge ~/code ~/work     # look in other folders
+dkit purge folders add ~/code ~/work   # save them, so a bare `dkit purge` looks there
 ```
 
-Purge looks under the folder you are in, or the folders you name. It only works inside your home folder.
+Purge looks under the folders you name. With none named it looks in your [saved folders](#saved-folders), or under the folder you are in when you have saved none. It only works inside your home folder.
+
+## Saved folders
+
+Save the folders you keep projects in once, and `dkit purge` on its own looks in all of them, wherever you run it:
+
+```sh
+dkit purge folders                    # show the saved folders
+dkit purge folders add ~/code ~/work  # look in these from now on
+dkit purge folders remove ~/work      # stop looking in this one
+dkit purge --dry-run                  # preview across the saved folders
+```
+
+You can give several paths at once, and paths relative to the folder you are in. This works like [`dkit keep`](keep.md): the same three forms, and a text file you can also edit by hand.
+
+- **Naming a folder still wins.** `dkit purge ~/other` looks only in `~/other`; the saved folders are used only when no folder is named.
+- **Purge says when it used them.** The preview and the result say `Looked in your saved folders:` and the list, at the top. With `--json`, `looked_in` is `saved`, `named` or `here`, and `roots` lists the folders.
+- **A saved folder gives purge nothing extra.** It is only a place to start looking. What may be taken is decided exactly as when you type the folder: the same [limits](#what-purge-never-does), the same proof for every kind, and your [keep list](keep.md) still wins.
+- **Only a folder purge could search can be saved**: one that exists, inside your home folder. A path through a symbolic link is saved as the folder it leads to.
+- **A saved folder that has gone is skipped, not fatal.** The others are still searched and the missing one is reported as `Not searched`. If none of them can be searched, purge stops and says so; it does not fall back to the folder you happen to be in.
+- **Changing the list needs no confirmation**: it removes nothing.
+
+The list is `purge-folders.txt` in [Deskit's data folder](undo.md#where-things-are-held), one full path per line; lines starting with `#` are ignored. If a line is not a full path, `dkit purge` without a folder stops with an error that names the line. Naming a folder still works.
+
+A folder that is really called `folders` has to be written `./folders`, since `dkit purge folders` shows the list.
 
 ## What it looks for
 
@@ -82,3 +107,4 @@ These limits are built into the program:
 - Only `.venv` is recognised as a Python environment, not other names.
 - A folder checked into git is not detected as such. A `vendor` folder you commit on purpose looks the same as any other; untick it or add it to the keep list.
 - The search goes 8 folder levels deep.
+- An assistant using [`dkit mcp`](../mcp.md) can read your saved folders to know where to look, but cannot change them.

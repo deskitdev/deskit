@@ -66,7 +66,7 @@ Nothing is sent anywhere by Deskit. The server runs on your machine and talks on
 | `rules` | What Deskit can remove, and what each costs | No |
 | `clean_preview` | What a clean would remove | No |
 | `clean` | Carries out a clean that was previewed | Yes |
-| `purge_preview` | Build folders in old projects | No |
+| `purge_preview` | Build folders in old projects, in the folders it names or the ones you saved | No |
 | `purge` | Carries out a purge that was previewed | Yes |
 | `installers_preview` | Installer files in Downloads and Desktop you have finished with | No |
 | `installers` | Removes the installers that were previewed; all are held | Yes |
@@ -86,6 +86,8 @@ These limits are in the program, not in instructions the assistant could ignore:
 - **It cannot make a removal final.** There is no release tool. Anything that costs something to get back is held for 7 days, and only you can end that early, by running `dkit release` in your own terminal.
 - **It cannot skip the hold.** The options `--release` and `--hold` have no counterpart here. As in a normal clean, only files that rebuild themselves are freed at once.
 - **It cannot shorten your keep list.** It can add to it; removing an entry is `dkit keep remove`, by you.
+- **It cannot change where purge looks.** When it names no folder, `purge_preview` looks in the folders you saved with [`dkit purge folders`](commands/purge.md#saved-folders). It can read that list this way, but there is no tool to add to it or take from it.
+- **It cannot update or remove Deskit.** There is no tool for [`dkit update`](commands/update.md) or [`dkit remove`](commands/remove.md). The server never uses the network.
 - **It cannot reach beyond what `dkit` can.** The same limits apply as on the command line: see [what can never be cleaned](commands/clean.md#what-can-never-be-cleaned), [what purge never does](commands/purge.md#what-purge-never-does), [what installers never does](commands/installers.md#what-it-never-does) and [what uninstall never does](commands/uninstall.md#what-uninstall-never-does).
 
 Your assistant will also ask before it calls a tool, depending on how you have set it up. That is a second check, on top of these.
@@ -104,6 +106,7 @@ Everything an assistant does appears in `dkit history`, the same as what you do 
 - A clean preview only measures the rules that are part of the plan. Rules that are off by default are named, with their cost, but not sized, so the preview takes seconds instead of minutes. Ask the assistant to include a rule to see its size.
 - Runs whose 7 days have passed are not released when an assistant cleans. That happens the next time you run `dkit clean` or `dkit purge` yourself.
 - Paths must be full paths or start with `~/`.
+- `purge_preview` without a folder uses your saved folders, as `dkit purge` does, but never the folder the server was started in: with nothing saved it asks for a folder instead. Its result says which it used.
 - On macOS, the first time an assistant's program reads Downloads or Desktop for `installers_preview`, the system may ask you whether to allow it.
 
 ## Assistants without MCP

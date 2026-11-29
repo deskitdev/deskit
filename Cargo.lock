@@ -470,6 +470,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "deskit-core",
+ "log",
  "ratatui",
  "serde",
  "serde_json",
@@ -481,8 +482,10 @@ name = "deskit-core"
 version = "0.1.0-alpha.1"
 dependencies = [
  "jwalk",
+ "log",
  "serde",
  "serde_json",
+ "sha2",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",

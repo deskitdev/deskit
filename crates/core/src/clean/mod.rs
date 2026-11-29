@@ -137,9 +137,16 @@ pub fn plan_with_progress(
         };
         let max_age = Duration::from_secs(u64::from(rule.min_age_days) * 86_400);
         if options.selected_only && !selected {
+            log::debug!("clean: rule {} is off and was not scanned", rule.id);
             plan.groups.push(group);
             continue;
         }
+        log::debug!(
+            "clean: rule {} ({}) looks in {}",
+            rule.id,
+            if selected { "on" } else { "off, listed only" },
+            rule.paths.join(", ")
+        );
         on_rule(rule);
 
         for text in &rule.paths {
@@ -148,9 +155,15 @@ pub fn plan_with_progress(
             group.unreadable.extend(resolved.unreadable);
             for candidate in resolved.paths {
                 if excludes.iter().any(|e| e.matches(env, &candidate)) {
+                    log::debug!(
+                        "clean: {} left out by rule {}'s own exclusions",
+                        candidate.display(),
+                        rule.id
+                    );
                     continue;
                 }
                 let mut skip = |reason: &str| {
+                    log::debug!("clean: {} skipped: {reason}", candidate.display());
                     plan.skipped.push(Skipped {
                         rule_id: rule.id.clone(),
                         path: candidate.clone(),
@@ -188,6 +201,10 @@ pub fn plan_with_progress(
                     .iter()
                     .any(|c| real.starts_with(c) || c.starts_with(&real))
                 {
+                    log::debug!(
+                        "clean: {} already counted by an earlier rule",
+                        real.display()
+                    );
                     continue;
                 }
 
@@ -196,6 +213,11 @@ pub fn plan_with_progress(
                     .newest
                     .and_then(|newest| now.duration_since(newest).ok());
                 if rule.min_age_days > 0 && !age.is_some_and(|age| age >= max_age) {
+                    log::debug!(
+                        "clean: {} left: changed in the last {} days",
+                        real.display(),
+                        rule.min_age_days
+                    );
                     continue;
                 }
                 let idle = Duration::from_secs(u64::from(rule.idle_minutes) * 60);
@@ -204,6 +226,12 @@ pub fn plan_with_progress(
                     continue;
                 }
 
+                log::debug!(
+                    "clean: {} matched rule {}, {} bytes",
+                    real.display(),
+                    rule.id,
+                    measured.bytes
+                );
                 group.bytes += measured.bytes;
                 group.file_count += measured.file_count;
                 group.items.push(Item {

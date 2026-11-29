@@ -35,7 +35,12 @@ impl Home {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dkit"));
+        self.command_for(Path::new(env!("CARGO_BIN_EXE_dkit")), args)
+    }
+
+    /// The same, for a copy of `dkit` somewhere inside this folder.
+    fn command_for(&self, program: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
         command
             .args(args)
             .current_dir(&self.path)
@@ -438,6 +443,12 @@ fn mcp_server_previews_purges_and_undoes_over_stdio() {
         .collect();
     assert!(names.contains(&"purge") && names.contains(&"undo"));
     assert!(!names.iter().any(|name| name.contains("release")));
+    // Updating or removing Deskit itself is the person's to do.
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.contains("update") || name.contains("remove"))
+    );
     let preview = &replies[2]["result"]["structuredContent"];
     assert_eq!(preview["selected"]["count"], 1, "{preview:#}");
     assert!(
@@ -526,6 +537,8 @@ fn the_agent_skill_and_llms_txt_only_name_things_that_exist() {
         "keep",
         "release",
         "completion",
+        "update",
+        "remove",
         "mcp",
     ];
     let mut help = top.clone();
@@ -1079,4 +1092,1215 @@ fn every_agent_package_starts_the_real_server_and_ships_the_skill() {
     for file in manifests.iter().chain(&listings) {
         assert!(!text(file).contains('@'), "{file}");
     }
+}
+
+/// A copy of the `dkit` under test inside the test's own home. `update` and
+/// `remove` act on the program that is running, so they are only ever run
+/// from such a copy, never from the one cargo built.
+#[cfg(unix)]
+struct Copy<'a> {
+    home: &'a Home,
+    path: PathBuf,
+    /// The copy as it was made, to show later that it was left alone.
+    sum: String,
+}
+
+#[cfg(unix)]
+impl<'a> Copy<'a> {
+    fn at(home: &'a Home, relative: &str) -> Self {
+        let path = home.path.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_dkit"), &path).unwrap();
+        let sum = deskit_core::update::checksum(&path).unwrap();
+        Self { home, path, sum }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.home.command_for(&self.path, args);
+        // Whatever the machine running the tests has set must not decide
+        // where this copy seems to have come from, or reach the network.
+        command
+            .env_remove("CARGO_HOME")
+            .env_remove("DESKIT_VERSION")
+            .env("DESKIT_DOWNLOAD_BASE", self.home.path.join("no-release"));
+        command
+    }
+
+    fn run(&self, args: &[&str], release: Option<&Path>) -> Output {
+        let mut command = self.command(args);
+        if let Some(release) = release {
+            command.env(
+                "DESKIT_DOWNLOAD_BASE",
+                format!("file://{}", release.display()),
+            );
+        }
+        command.output().unwrap()
+    }
+
+    fn json(&self, args: &[&str], release: Option<&Path>) -> Value {
+        let output = self.run(args, release);
+        assert!(
+            output.status.success(),
+            "dkit {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn fails(&self, args: &[&str], release: Option<&Path>) -> String {
+        let output = self.run(args, release);
+        assert!(!output.status.success(), "dkit {args:?} should have failed");
+        assert!(output.stdout.is_empty());
+        String::from_utf8(output.stderr).unwrap()
+    }
+
+    fn untouched(&self) -> bool {
+        deskit_core::update::checksum(&self.path).is_ok_and(|sum| sum == self.sum)
+    }
+
+    /// Nothing an update makes along the way is left behind.
+    fn no_leftovers(&self) {
+        let beside: Vec<_> = fs::read_dir(self.path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(beside, ["dkit"]);
+        let temp = self.home.path.join("tmp");
+        assert_eq!(fs::read_dir(temp).unwrap().count(), 0);
+    }
+}
+
+/// What a fake release's `dkit` is: a script that answers `--version`.
+#[cfg(unix)]
+fn fake_program(version: &str) -> String {
+    format!("#!/bin/sh\necho \"dkit {version}\"\n")
+}
+
+/// A folder holding a release as the release workflow publishes it: the
+/// archive for this system and its checksum. Built here, from a script,
+/// so no test downloads anything.
+#[cfg(unix)]
+fn fake_release(home: &Home, name: &str, version: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let file = deskit_core::update::asset().expect("a release exists for this system");
+    let (dir, stage) = (
+        home.path.join(name),
+        home.path.join(format!("{name}-stage")),
+    );
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(stage.join("dkit"), fake_program(version)).unwrap();
+    fs::set_permissions(stage.join("dkit"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(stage.join("README.md"), "readme").unwrap();
+    let packed = Command::new("/usr/bin/tar")
+        .arg("-czf")
+        .arg(dir.join(file))
+        .arg("-C")
+        .arg(&stage)
+        .arg(".")
+        .status()
+        .unwrap();
+    assert!(packed.success());
+    let sum = deskit_core::update::checksum(&dir.join(file)).unwrap();
+    fs::write(dir.join(format!("{file}.sha256")), format!("{sum}\n")).unwrap();
+    fs::write(dir.join("version.txt"), format!("{version}\n")).unwrap();
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn update_checks_then_replaces_a_copy_that_stands_on_its_own() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    let copy = Copy::at(&home, "bin/dkit");
+    fs::set_permissions(&copy.path, fs::Permissions::from_mode(0o750)).unwrap();
+    let release = fake_release(&home, "release", "9.9.9");
+    let current = env!("CARGO_PKG_VERSION");
+
+    // Looking changes nothing, as JSON and as text.
+    let found = copy.json(&["update", "--check", "--json"], Some(&release));
+    assert_eq!(found["state"], "available", "{found:#}");
+    assert_eq!(
+        (&found["current"], &found["latest"], &found["origin"]),
+        (&current.into(), &"9.9.9".into(), &"standalone".into())
+    );
+    assert_eq!(found["path"], copy.path.to_string_lossy().as_ref());
+    let text = copy.run(&["update", "--check"], Some(&release));
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.contains("dkit 9.9.9 is available") && text.contains("nothing was changed"),
+        "{text}"
+    );
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+    assert!(copy.untouched());
+
+    // Not without a go-ahead, and the refusal comes before any download.
+    let error = copy.fails(&["update"], None);
+    assert!(
+        error.contains("--yes") && error.contains("Nothing was changed"),
+        "{error}"
+    );
+    let error = copy.fails(&["update", "--json"], None);
+    assert!(error.trim_start().starts_with("{\"error\""), "{error}");
+    assert!(copy.untouched());
+    copy.no_leftovers();
+
+    let done = copy.json(&["update", "--yes", "--json"], Some(&release));
+    assert_eq!(
+        (&done["state"], &done["latest"]),
+        (&"updated".into(), &"9.9.9".into()),
+        "{done:#}"
+    );
+    assert_eq!(
+        fs::read_to_string(&copy.path).unwrap(),
+        fake_program("9.9.9")
+    );
+    // The program kept the permissions it had.
+    let mode = copy.path.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o750);
+    let ran = Command::new(&copy.path).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), "dkit 9.9.9\n");
+    copy.no_leftovers();
+}
+
+#[cfg(unix)]
+#[test]
+fn update_leaves_a_current_or_newer_copy_alone_unless_forced() {
+    let home = Home::new();
+    let copy = Copy::at(&home, "bin/dkit");
+    let current = env!("CARGO_PKG_VERSION");
+    let same = fake_release(&home, "same", current);
+    let older = fake_release(&home, "older", "0.0.1");
+
+    let done = copy.json(&["update", "--yes", "--json"], Some(&same));
+    assert_eq!(done["state"], "up_to_date", "{done:#}");
+    let text = copy.run(&["update", "--yes"], Some(&same));
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("is the latest release"), "{text}");
+    assert_eq!(
+        copy.json(&["update", "--check", "--json"], Some(&same))["state"],
+        "up_to_date"
+    );
+
+    let done = copy.json(&["update", "--yes", "--json"], Some(&older));
+    assert_eq!(
+        (&done["state"], &done["latest"]),
+        (&"ahead".into(), &"0.0.1".into())
+    );
+    assert!(copy.untouched());
+    copy.no_leftovers();
+
+    // Asked to, it installs the release whatever its version.
+    let done = copy.json(&["update", "--yes", "--force", "--json"], Some(&same));
+    assert_eq!(done["state"], "updated", "{done:#}");
+    assert_eq!(
+        fs::read_to_string(&copy.path).unwrap(),
+        fake_program(current)
+    );
+    copy.no_leftovers();
+}
+
+#[cfg(unix)]
+#[test]
+fn update_refuses_a_download_it_cannot_check() {
+    let home = Home::new();
+    let copy = Copy::at(&home, "bin/dkit");
+    let release = fake_release(&home, "release", "9.9.9");
+    let file = deskit_core::update::asset().unwrap();
+    let published = release.join(format!("{file}.sha256"));
+
+    // The checksum of something else, one that is not a checksum, an empty
+    // file, and none at all.
+    let other = copy.sum.clone();
+    let cases = [
+        (
+            Some(other.as_str()),
+            "does not match its published checksum",
+        ),
+        (Some("abc123"), "is not a SHA-256 checksum"),
+        (Some(""), "is not a SHA-256 checksum"),
+        (None, "could not download the checksum"),
+    ];
+    for (content, reason) in cases {
+        match content {
+            Some(content) => fs::write(&published, content).unwrap(),
+            None => fs::remove_file(&published).unwrap(),
+        }
+        let error = copy.fails(&["update", "--yes"], Some(&release));
+        assert!(
+            error.contains(reason) && error.contains("Nothing was changed."),
+            "{content:?}: {error}"
+        );
+        // A check reads the version file only, so it has nothing to refuse.
+        let report = copy.json(&["update", "--check", "--json"], Some(&release));
+        assert_eq!(report["state"], "available", "{content:?}");
+        assert!(copy.untouched(), "{content:?}");
+        copy.no_leftovers();
+    }
+
+    // A release with no file for this system, and an archive without dkit.
+    let error = copy.fails(&["update", "--yes"], None);
+    assert!(error.contains("which version is the latest"), "{error}");
+    let version_file = release.join("version.txt");
+    fs::remove_file(release.join(file)).unwrap();
+    let error = copy.fails(&["update", "--yes"], Some(&release));
+    assert!(error.contains("could not download"), "{error}");
+
+    // A check works from the version file alone, and without one, or with
+    // one that is not a version, there is no answer to give.
+    let report = copy.json(&["update", "--check", "--json"], Some(&release));
+    assert_eq!(report["latest"], "9.9.9");
+    fs::write(&version_file, "<html>not found</html>").unwrap();
+    let error = copy.fails(&["update", "--check"], Some(&release));
+    assert!(error.contains("does not say which version"), "{error}");
+    fs::remove_file(&version_file).unwrap();
+    let error = copy.fails(&["update", "--check"], Some(&release));
+    assert!(error.contains("which version is the latest"), "{error}");
+
+    // A release whose program is not the version it was announced as.
+    let release = fake_release(&home, "release", "9.9.9");
+    fs::write(release.join("version.txt"), "9.9.8\n").unwrap();
+    let error = copy.fails(&["update", "--yes"], Some(&release));
+    assert!(
+        error.contains("says it is dkit 9.9.8") && error.contains("Nothing was changed."),
+        "{error}"
+    );
+    assert!(copy.untouched());
+    copy.no_leftovers();
+    let release = fake_release(&home, "release", "9.9.9");
+    fs::write(release.join(file), "not an archive").unwrap();
+    let sum = deskit_core::update::checksum(&release.join(file)).unwrap();
+    fs::write(&published, sum).unwrap();
+    let error = copy.fails(&["update", "--yes"], Some(&release));
+    assert!(error.contains("does not contain dkit"), "{error}");
+    assert!(copy.untouched());
+    copy.no_leftovers();
+
+    // Built again with its own checksum, the same release installs.
+    let release = fake_release(&home, "release", "9.9.9");
+    let done = copy.json(&["update", "--yes", "--json"], Some(&release));
+    assert_eq!(done["state"], "updated");
+}
+
+#[cfg(unix)]
+#[test]
+fn update_leaves_a_homebrew_or_cargo_copy_to_them() {
+    let home = Home::new();
+    let release = fake_release(&home, "release", "9.9.9");
+    for (place, origin, command) in [
+        (
+            "brew/Cellar/deskit/0.1.0/bin/dkit",
+            "homebrew",
+            "brew upgrade deskitdev/tap/deskit",
+        ),
+        (
+            ".cargo/bin/dkit",
+            "cargo",
+            "cargo install --git https://github.com/deskitdev/deskit deskit",
+        ),
+    ] {
+        let copy = Copy::at(&home, place);
+        for args in [
+            &["update", "--json"][..],
+            &["update", "--yes", "--force", "--json"],
+            &["update", "--check", "--json"],
+        ] {
+            // A release is on offer and must not even be looked at.
+            let told = copy.json(args, Some(&release));
+            assert_eq!(
+                (&told["state"], &told["origin"], &told["command"]),
+                (&"managed".into(), &origin.into(), &command.into()),
+                "{told:#}"
+            );
+            assert!(told["latest"].is_null());
+        }
+        let text = copy.run(&["update"], None);
+        assert!(text.status.success());
+        let text = String::from_utf8(text.stdout).unwrap();
+        assert!(
+            text.contains(command) && text.contains("nothing was changed"),
+            "{text}"
+        );
+        assert!(copy.untouched());
+    }
+    // Reached through a link, as Homebrew's own bin folder reaches it.
+    let real = home.path.join("brew/Cellar/deskit/0.1.0/bin/dkit");
+    fs::create_dir_all(home.path.join("brew/bin")).unwrap();
+    let link = home.path.join("brew/bin/dkit");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let output = home
+        .command_for(&link, &["update", "--yes", "--json"])
+        .env(
+            "DESKIT_DOWNLOAD_BASE",
+            format!("file://{}", release.display()),
+        )
+        .output()
+        .unwrap();
+    let told: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(told["state"], "managed", "{told:#}");
+    assert_eq!(fs::read_dir(home.path.join("tmp")).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn update_stops_at_a_folder_it_may_not_write_to() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    let copy = Copy::at(&home, "bin/dkit");
+    let release = fake_release(&home, "release", "9.9.9");
+    let folder = copy.path.parent().unwrap();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+    // An administrator may write anywhere, which leaves nothing to test.
+    if fs::write(folder.join("probe"), "").is_ok() {
+        fs::remove_file(folder.join("probe")).unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    let error = copy.fails(&["update", "--yes"], Some(&release));
+    assert!(
+        error.contains("cannot write to")
+            && error.contains("does not ask for administrator rights")
+            && error.contains("Nothing was changed."),
+        "{error}"
+    );
+    assert!(copy.untouched());
+    // Looking needs no write access.
+    let found = copy.json(&["update", "--check", "--json"], Some(&release));
+    assert_eq!(found["state"], "available");
+
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    copy.no_leftovers();
+}
+
+/// Everything Deskit keeps for one home: a run that holds something, a
+/// keep list and a debug log. Returns the data folder.
+#[cfg(unix)]
+fn deskit_files(home: &Home) -> PathBuf {
+    home.file("code/shop/package.json", 2);
+    home.file("code/shop/node_modules/pkg/index.js", 20_000);
+    let done = home.json(&["purge", "code", "--yes", "--min-age", "0", "--json"]);
+    assert_eq!(done["held_count"], 1, "{done:#}");
+    home.ok(&["keep", "add", "code/client"]);
+    home.ok(&["purge", "folders", "add", "code"]);
+    let data = if cfg!(target_os = "macos") {
+        home.path.join("Library/Application Support/Deskit")
+    } else {
+        home.path.join(".local/share/deskit")
+    };
+    assert!(data.join("runs").is_dir() && data.join("keep.txt").is_file());
+    data
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_shows_what_it_would_delete_then_deletes_deskit_and_nothing_else() {
+    let home = Home::new();
+    let data = deskit_files(&home);
+    let copy = Copy::at(&home, "bin/dkit");
+    home.file("Documents/thesis.txt", 100);
+    home.file(".zshrc", 50);
+
+    let preview = copy.json(&["remove", "--dry-run", "--json"], None);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["data_dir"], data.to_string_lossy().as_ref());
+    let whats: Vec<&str> = preview["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(whats, ["runs", "keep_list", "purge_folders"], "{preview:#}");
+    assert_eq!(
+        (&preview["held_run_count"], &preview["held_count"]),
+        (&1.into(), &1.into())
+    );
+    assert!(preview["held_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(
+        (&preview["program"]["delete"], &preview["program"]["origin"]),
+        (&true.into(), &"standalone".into())
+    );
+    let text = copy.run(&["remove", "--dry-run"], None);
+    let text = String::from_utf8(text.stdout).unwrap();
+    for expected in [
+        "nothing has been removed",
+        "Held files and history",
+        "Keep list",
+        "Saved purge folders",
+        "The dkit program",
+        "1 run is holding 1 item",
+        "ends undo for good",
+        "`dkit undo`",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+
+    // Not without a go-ahead.
+    let error = copy.fails(&["remove"], None);
+    assert!(
+        error.contains("--yes") && error.contains("Nothing was changed"),
+        "{error}"
+    );
+    let error = copy.fails(&["remove", "--json"], None);
+    assert!(error.trim_start().starts_with("{\"error\""), "{error}");
+    assert!(
+        copy.fails(&["remove", "--dry-run", "--yes"], None)
+            .contains("cannot be used with")
+    );
+    assert!(copy.untouched() && data.join("runs").is_dir() && data.join("keep.txt").is_file());
+
+    let done = copy.json(&["remove", "--yes", "--json"], None);
+    assert_eq!(done["dry_run"], false);
+    assert_eq!(done["removed"].as_array().unwrap().len(), 3, "{done:#}");
+    assert_eq!(
+        (&done["data_dir_removed"], &done["program_removed"]),
+        (&true.into(), &true.into())
+    );
+    assert!(done["failed"].as_array().unwrap().is_empty());
+    assert!(!data.exists() && !copy.path.exists());
+    // The folder the program was in is the person's, and stays.
+    assert!(copy.path.parent().unwrap().is_dir());
+    // What was held is gone with holding; everything else is as it was.
+    assert!(!home.exists("code/shop/node_modules"));
+    assert!(home.exists("code/shop/package.json"));
+    assert_eq!(
+        fs::read(home.path.join("Documents/thesis.txt"))
+            .unwrap()
+            .len(),
+        100
+    );
+    assert_eq!(fs::read(home.path.join(".zshrc")).unwrap(), vec![1u8; 50]);
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_leaves_the_program_to_homebrew_or_cargo_and_says_how() {
+    for (place, origin, command) in [
+        (
+            "brew/Cellar/deskit/0.1.0/bin/dkit",
+            "homebrew",
+            "brew uninstall deskitdev/tap/deskit",
+        ),
+        (".cargo/bin/dkit", "cargo", "cargo uninstall deskit"),
+    ] {
+        let home = Home::new();
+        let data = deskit_files(&home);
+        let copy = Copy::at(&home, place);
+
+        let preview = copy.json(&["remove", "--dry-run", "--json"], None);
+        assert_eq!(
+            (
+                &preview["program"]["delete"],
+                &preview["program"]["origin"],
+                &preview["program"]["command"]
+            ),
+            (&false.into(), &origin.into(), &command.into()),
+            "{preview:#}"
+        );
+        let output = copy.run(&["remove", "--yes"], None);
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.contains("The dkit program stays") && text.contains(command),
+            "{text}"
+        );
+        for line in text.lines() {
+            assert!(line.chars().count() <= 80, "too wide: {line}");
+        }
+        assert!(!data.exists());
+        assert!(copy.untouched());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_with_nothing_to_delete_says_so_and_needs_no_go_ahead() {
+    let home = Home::new();
+    let copy = Copy::at(&home, ".cargo/bin/dkit");
+    let output = copy.run(&["remove"], None);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("Deskit has no files of its own on this machine."),
+        "{text}"
+    );
+    assert!(copy.untouched());
+    let told = copy.json(&["remove", "--json"], None);
+    assert_eq!(told["dry_run"], true);
+    assert!(told["items"].as_array().unwrap().is_empty());
+    // Looking made nothing.
+    assert!(!home.exists("Library/Application Support/Deskit"));
+    assert!(!home.exists(".local/share/deskit"));
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_never_goes_through_a_link_in_place_of_its_data_folder() {
+    let home = Home::new();
+    let data = deskit_files(&home);
+    let copy = Copy::at(&home, "bin/dkit");
+    // The data folder is moved to Documents and a link left in its place.
+    let moved = home.path.join("Documents/moved");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(&data, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &data).unwrap();
+
+    let done = copy.json(&["remove", "--yes", "--json"], None);
+    assert!(done["removed"].as_array().unwrap().is_empty(), "{done:#}");
+    assert_eq!(done["data_dir_removed"], false);
+    assert!(
+        done["failed"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("symbolic link")
+    );
+    assert!(moved.join("runs").is_dir() && moved.join("keep.txt").is_file());
+    assert!(data.symlink_metadata().is_ok());
+}
+
+#[test]
+fn status_watch_prints_one_snapshot_per_line_and_stops_when_told() {
+    let home = Home::new();
+    let once = home.json(&["status", "--json", "--top", "2"]);
+
+    let started = std::time::Instant::now();
+    let output = home.dkit(&[
+        "status",
+        "--json",
+        "--watch",
+        "--interval",
+        "0.3",
+        "--count",
+        "3",
+        "--top",
+        "2",
+    ]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is one JSON object"))
+        .collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(text.ends_with('\n'));
+    // Two gaps of the interval, after a first line that does not wait for one.
+    assert!(started.elapsed() >= Duration::from_millis(600));
+    let keys =
+        |value: &Value| -> Vec<String> { value.as_object().unwrap().keys().cloned().collect() };
+    for line in &lines {
+        // The same shape as the one-off report, section by section.
+        assert_eq!(keys(line), keys(&once));
+        for section in ["host", "cpu", "memory"] {
+            assert_eq!(keys(&line[section]), keys(&once[section]), "{section}");
+        }
+        assert!(line["cpu"]["cores"].as_u64().unwrap() > 0);
+        assert!(line["top_processes"].as_array().unwrap().len() <= 2);
+    }
+
+    // Text is not repeated: the dashboard is the live view for a person.
+    for args in [
+        &["status", "--watch"][..],
+        &["status", "--watch", "--plain"],
+    ] {
+        let error = home.fails(args);
+        assert!(
+            error.contains("needs --json") && error.contains("dkit status"),
+            "{error}"
+        );
+    }
+    // Too short to measure anything, and options that mean nothing alone.
+    for interval in ["0.05", "0", "100000"] {
+        let error = home.fails(&["status", "--json", "--watch", "--interval", interval]);
+        assert!(error.contains("--interval"), "{interval}: {error}");
+    }
+    assert!(
+        home.fails(&["status", "--json", "--count", "2"])
+            .contains("--watch")
+    );
+    assert!(
+        home.fails(&["status", "--json", "--interval", "1"])
+            .contains("--watch")
+    );
+    assert!(
+        !home
+            .dkit(&["status", "--json", "--watch", "--count", "0"])
+            .status
+            .success()
+    );
+    let help = home.ok(&["status", "--help"]);
+    assert!(
+        help.contains("--watch") && help.contains("[default: 2]"),
+        "{help}"
+    );
+}
+
+/// What `dkit status --json --watch | head -n 1` does to it.
+#[test]
+fn status_watch_ends_quietly_when_its_reader_goes_away() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+
+    let home = Home::new();
+    let mut child = home
+        .command(&["status", "--json", "--watch", "--interval", "0.2"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let first: Value = serde_json::from_str(&line).unwrap();
+    assert!(first["memory"]["total_bytes"].as_u64().unwrap() > 0);
+    drop(stdout);
+
+    // It notices at its next line. Give it far longer than that, then stop
+    // waiting so a mistake here cannot hang the tests.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("still running after its reader went away");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut said = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut said)
+        .unwrap();
+    assert!(status.success(), "{status}: {said}");
+    assert!(said.is_empty(), "{said}");
+}
+
+#[test]
+fn debug_explains_on_stderr_and_leaves_stdout_as_it_was() {
+    let home = Home::new();
+    let cache = format!("{}/blob", app_cache());
+    age(&home.file(&cache, 50_000), 30);
+    home.file("code/old/package.json", 2);
+    home.file("code/old/node_modules/pkg/index.js", 40_000);
+    home.file("code/notes/node_modules/readme.txt", 10);
+    home.ok(&["keep", "add", "code/kept"]);
+    home.file("code/kept/package.json", 2);
+    home.file("code/kept/node_modules/pkg/index.js", 10);
+    disk_image(&home, "Downloads/Editor.dmg");
+    home.file("Downloads/renamed.dmg", 5_000);
+
+    let run = |args: &[&str]| -> (String, String) {
+        let output = home.dkit(args);
+        assert!(output.status.success(), "{args:?}");
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    // Each line is marked and timed, so it can be told from anything else.
+    let lines = |log: &str| {
+        for line in log.lines() {
+            assert!(line.starts_with("debug ") && line.contains("s  "), "{line}");
+        }
+    };
+
+    // Without the option nothing at all is said on stderr.
+    for args in [
+        &["clean", "--dry-run", "--json"][..],
+        &["purge", "code", "--dry-run", "--json", "--min-age", "0"],
+        &["installers", "--dry-run", "--json", "--min-age", "0"],
+        &["doctor", "--json"],
+        &["history", "--json"],
+    ] {
+        let (quiet, nothing) = run(args);
+        assert!(nothing.is_empty(), "{args:?}: {nothing}");
+
+        let mut with: Vec<&str> = args.to_vec();
+        with.push("--debug");
+        let (out, log) = run(&with);
+        let (plain, told): (Value, Value) = (
+            serde_json::from_str(&quiet).unwrap(),
+            serde_json::from_str(&out).expect("stdout is still one JSON document"),
+        );
+        // The same report, give or take a time that was measured twice.
+        let keys = |value: &Value| {
+            value
+                .as_object()
+                .map(|map| map.keys().cloned().collect::<Vec<_>>())
+        };
+        assert_eq!(keys(&plain), keys(&told), "{args:?}");
+        assert!(log.contains(env!("CARGO_PKG_VERSION")), "{log}");
+        assert!(log.contains("env: home"), "{log}");
+        lines(&log);
+    }
+
+    // What was considered, and why each thing was taken or left.
+    let (_, log) = run(&["clean", "--dry-run", "--json", "--debug"]);
+    assert!(
+        log.contains("clean: rule ") && log.contains(" looks in "),
+        "{log}"
+    );
+    assert!(log.contains("blob") || log.contains(app_cache().rsplit('/').next().unwrap()));
+    assert!(log.contains("keep list: 1 entries"), "{log}");
+
+    let (_, log) = run(&[
+        "purge",
+        "code",
+        "--dry-run",
+        "--plain",
+        "--min-age",
+        "0",
+        "--debug",
+    ]);
+    assert!(log.contains("purge: looking in"), "{log}");
+    assert!(
+        log.contains("is node-modules") && log.contains("selected"),
+        "{log}"
+    );
+    assert!(log.contains("no proof a tool made it"), "{log}");
+    assert!(log.contains("skipped: on your keep list"), "{log}");
+
+    let (_, log) = run(&["installers", "--dry-run", "--min-age", "0", "--debug"]);
+    assert!(log.contains("installers: looking at the top of"), "{log}");
+    assert!(log.contains("Editor.dmg is disk-image"), "{log}");
+    assert!(
+        log.contains("renamed.dmg skipped: its content is not what its name says"),
+        "{log}"
+    );
+
+    // A real run says what moved into holding, and undo what came back.
+    let (out, log) = run(&[
+        "purge",
+        "code",
+        "--yes",
+        "--json",
+        "--min-age",
+        "0",
+        "--debug",
+    ]);
+    let done: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(done["moved_count"], 1, "{done:#}");
+    assert!(
+        log.contains("moved") && log.contains("into holding as item 0"),
+        "{log}"
+    );
+    assert!(
+        log.contains("1 moved, 0 of them freed at once, 1 held"),
+        "{log}"
+    );
+    let (_, log) = run(&["undo", "--json", "--debug"]);
+    assert!(log.contains("undo ") && log.contains("put back"), "{log}");
+    let (_, log) = run(&[
+        "purge",
+        "code",
+        "--yes",
+        "--json",
+        "--min-age",
+        "0",
+        "--hold",
+        "--debug",
+    ]);
+    assert!(log.contains("into holding"), "{log}");
+    let (_, log) = run(&["release", "--yes", "--json", "--debug"]);
+    assert!(
+        log.contains("release ") && log.contains("deleting 1 held items"),
+        "{log}"
+    );
+
+    // An error is still the last word on stderr, after the log.
+    let output = home.dkit(&["purge", "missing", "--dry-run", "--json", "--debug"]);
+    assert!(!output.status.success() && output.stdout.is_empty());
+    let said = String::from_utf8(output.stderr).unwrap();
+    let last = said.lines().last().unwrap();
+    assert!(last.starts_with("{\"error\""), "{said}");
+    assert!(
+        said.contains("debug ") && said.contains("failed: "),
+        "{said}"
+    );
+
+    // Nothing here opened a view, so no log file was written.
+    assert!(!home.exists("Library/Application Support/Deskit/debug.log"));
+    assert!(!home.exists(".local/share/deskit/debug.log"));
+    assert!(home.ok(&["--help"]).contains("--debug"));
+}
+
+/// System tools are only run on macOS so far, by `doctor`.
+#[cfg(target_os = "macos")]
+#[test]
+fn debug_names_each_system_tool_that_was_run_and_how_long_it_took() {
+    let home = Home::new();
+    home.file("Library/Preferences/com.example.app.plist", 10);
+    let output = home.dkit(&["doctor", "--json", "--debug"]);
+    assert!(output.status.success());
+    let _: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(log.contains("ran /usr/sbin/diskutil info / in "), "{log}");
+    assert!(log.contains(" ms: "), "{log}");
+    assert!(log.contains("doctor: disk_space is "), "{log}");
+    assert!(log.contains("doctor: settings_files is Note"), "{log}");
+}
+
+fn node_project(home: &Home, folder: &str) {
+    home.file(&format!("{folder}/package.json"), 2);
+    home.file(&format!("{folder}/node_modules/pkg/index.js"), 20_000);
+}
+
+fn found_in(preview: &Value) -> Vec<String> {
+    let mut projects: Vec<String> = preview["found"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|found| {
+            let project = Path::new(found["project"].as_str().unwrap());
+            project.file_name().unwrap().to_string_lossy().into_owned()
+        })
+        .collect();
+    projects.sort();
+    projects
+}
+
+#[test]
+fn purge_with_no_folder_looks_in_the_saved_ones_and_says_so() {
+    let home = Home::new();
+    node_project(&home, "code/shop");
+    node_project(&home, "work/api");
+    node_project(&home, "other/blog");
+    let path = |relative: &str| home.path.join(relative).to_string_lossy().into_owned();
+    let preview = &["purge", "--dry-run", "--json", "--min-age", "0"][..];
+
+    // Nothing saved: the folder dkit is run in, as before.
+    let empty = home.json(&["purge", "folders", "--json"]);
+    assert!(empty["paths"].as_array().unwrap().is_empty());
+    assert!(
+        home.ok(&["purge", "folders"])
+            .contains("No folders are saved")
+    );
+    let here = home.json(preview);
+    assert_eq!(here["looked_in"], "here");
+    assert_eq!(found_in(&here), ["api", "blog", "shop"]);
+    assert!(!home.ok(&["purge", "--dry-run"]).contains("saved folders"));
+
+    // Saved once, relative to where it was typed, and not twice.
+    let saved = home.json(&["purge", "folders", "add", "code", "work", "--json"]);
+    assert_eq!(
+        saved["added"],
+        serde_json::json!([path("code"), path("work")])
+    );
+    assert_eq!(saved["paths"], saved["added"]);
+    assert!(Path::new(saved["file"].as_str().unwrap()).ends_with("purge-folders.txt"));
+    let again = home.json(&["purge", "folders", "add", "./code", "--json"]);
+    assert!(again["added"].as_array().unwrap().is_empty());
+    assert_eq!(again["unchanged"], serde_json::json!([path("code")]));
+    let text = home.ok(&["purge", "folders"]);
+    assert!(
+        text.contains("~/code")
+            && text.contains("~/work")
+            && text.contains("dkit purge folders add"),
+        "{text}"
+    );
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+
+    // Now a bare purge looks there, from wherever it is run, and says so.
+    let elsewhere = home.path.join("other/blog");
+    let from_elsewhere = |args: &[&str]| -> String {
+        let output = home.command(args).current_dir(&elsewhere).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let found: Value = serde_json::from_str(&from_elsewhere(preview)).unwrap();
+    assert_eq!(found["looked_in"], "saved");
+    assert_eq!(
+        found["roots"],
+        serde_json::json!([path("code"), path("work")])
+    );
+    assert_eq!(found_in(&found), ["api", "shop"]);
+    let text = from_elsewhere(&["purge", "--dry-run", "--min-age", "0"]);
+    assert!(
+        text.contains("Looked in your saved folders: ~/code, ~/work"),
+        "{text}"
+    );
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+
+    // A folder that is named wins over the saved ones.
+    let named = home.json(&["purge", "other", "--dry-run", "--json", "--min-age", "0"]);
+    assert_eq!(named["looked_in"], "named");
+    assert_eq!(found_in(&named), ["blog"]);
+
+    // The real run reports the same folders, and takes only what is in them.
+    let done = home.json(&["purge", "--yes", "--json", "--min-age", "0"]);
+    assert_eq!(done["moved_count"], 2, "{done:#}");
+    assert_eq!(
+        done["roots"],
+        serde_json::json!([path("code"), path("work")])
+    );
+    assert!(home.exists("other/blog/node_modules"));
+    assert!(!home.exists("code/shop/node_modules") && !home.exists("work/api/node_modules"));
+    home.ok(&["undo"]);
+    let output = home.ok(&["purge", "--yes", "--min-age", "0"]);
+    assert!(
+        output.contains("Looked in your saved folders: ~/code, ~/work"),
+        "{output}"
+    );
+    home.ok(&["undo"]);
+
+    // Removed from the list, purge stops looking there.
+    let removed = home.json(&["purge", "folders", "remove", "work", "nope", "--json"]);
+    assert_eq!(removed["removed"], serde_json::json!([path("work")]));
+    assert_eq!(removed["unchanged"], serde_json::json!([path("nope")]));
+    assert_eq!(found_in(&home.json(preview)), ["shop"]);
+
+    // Options for a purge do not mix with managing the list.
+    assert!(
+        home.fails(&["purge", "folders", "--dry-run"])
+            .contains("unexpected argument")
+    );
+    assert!(home.fails(&["purge", "folders", "add"]).contains("<PATH>"));
+    // A folder that really is called `folders` can still be named.
+    node_project(&home, "folders/app");
+    let named = home.json(&[
+        "purge",
+        "./folders",
+        "--dry-run",
+        "--json",
+        "--min-age",
+        "0",
+    ]);
+    assert_eq!(found_in(&named), ["app"]);
+    assert!(
+        home.ok(&["purge", "folders", "--help"])
+            .contains("only a place to start looking")
+    );
+}
+
+#[test]
+fn a_saved_folder_gives_purge_nothing_it_would_not_have_otherwise() {
+    let home = Home::new();
+    node_project(&home, "code/shop");
+    node_project(&home, "code/client");
+    // The right name with nothing to prove it, and a project in a place
+    // purge never enters.
+    home.file("code/notes/node_modules/readme.txt", 10);
+    node_project(&home, "code/.hidden/tool");
+    home.ok(&["keep", "add", "code/client"]);
+    let outside = tempfile::tempdir().unwrap();
+
+    // Only a folder purge could be pointed at can be saved.
+    assert!(
+        home.fails(&["purge", "folders", "add", &outside.path().to_string_lossy()])
+            .contains("outside")
+    );
+    assert!(
+        home.fails(&["purge", "folders", "add", "missing"])
+            .contains("does not exist")
+    );
+    assert!(
+        home.fails(&["purge", "folders", "add", "code/shop/package.json"])
+            .contains("not a directory")
+    );
+    assert!(
+        home.json(&["purge", "folders", "--json"])["paths"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    home.ok(&["purge", "folders", "add", "code"]);
+    let preview = home.json(&["purge", "--dry-run", "--json", "--min-age", "0"]);
+    assert_eq!(found_in(&preview), ["shop"], "{preview:#}");
+    assert_eq!(preview["skipped"][0]["reason"], "on your keep list");
+    let done = home.json(&["purge", "--yes", "--json", "--min-age", "0"]);
+    assert_eq!(done["moved_count"], 1, "{done:#}");
+    for kept in [
+        "code/client/node_modules",
+        "code/notes/node_modules/readme.txt",
+        "code/.hidden/tool/node_modules",
+    ] {
+        assert!(home.exists(kept), "{kept}");
+    }
+    home.ok(&["undo"]);
+
+    // The file can be edited by hand. A line that leads outside home is not
+    // searched, and one that is not a full path stops the purge.
+    let file = home.json(&["purge", "folders", "--json"])["file"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let outside_line = deskit_core::env::real_path(outside.path()).unwrap();
+    let outside = Home {
+        _dir: outside,
+        path: outside_line.clone(),
+    };
+    node_project(&outside, "proj");
+    let code = home.path.join("code");
+    fs::write(
+        &file,
+        format!("{}\n{}\n", code.display(), outside_line.display()),
+    )
+    .unwrap();
+    let preview = home.json(&["purge", "--dry-run", "--json", "--min-age", "0"]);
+    assert_eq!(found_in(&preview), ["shop"]);
+    assert_eq!(
+        preview["saved_not_searched"][0]["path"],
+        outside_line.to_string_lossy().as_ref()
+    );
+    assert!(
+        preview["saved_not_searched"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("outside")
+    );
+    let text = home.ok(&["purge", "--dry-run", "--min-age", "0"]);
+    assert!(
+        text.contains("Not searched:") && text.contains("this is outside it"),
+        "{text}"
+    );
+    assert!(outside_line.join("proj/node_modules").exists());
+
+    fs::write(&file, format!("{}\ncode\n", code.display())).unwrap();
+    let error = home.fails(&["purge", "--dry-run"]);
+    assert!(
+        error.contains("line 2 of your saved purge folders") && error.contains("dkit purge <path>"),
+        "{error}"
+    );
+    // Naming a folder still works while the file is wrong.
+    assert_eq!(
+        found_in(&home.json(&["purge", "code", "--dry-run", "--json", "--min-age", "0"])),
+        ["shop"]
+    );
+}
+
+#[test]
+fn a_saved_folder_that_has_gone_does_not_stop_the_others() {
+    let home = Home::new();
+    node_project(&home, "code/shop");
+    node_project(&home, "old/site");
+    home.ok(&["purge", "folders", "add", "code", "old"]);
+    fs::remove_dir_all(home.path.join("old")).unwrap();
+
+    let preview = home.json(&["purge", "--dry-run", "--json", "--min-age", "0"]);
+    assert_eq!(found_in(&preview), ["shop"]);
+    assert_eq!(
+        preview["saved_not_searched"][0]["path"],
+        home.path.join("old").to_string_lossy().as_ref()
+    );
+    let text = home.ok(&["purge", "--dry-run", "--min-age", "0"]);
+    assert!(
+        text.contains("Not searched: ~/old (path does not exist)"),
+        "{text}"
+    );
+    let listed = home.ok(&["purge", "folders"]);
+    assert!(listed.contains("~/old  path does not exist"), "{listed}");
+
+    // With none left to search it says so and does not fall back to
+    // wherever it happens to be run.
+    fs::remove_dir_all(home.path.join("code")).unwrap();
+    node_project(&home, "here/app");
+    let error = home.fails(&["purge", "--yes", "--min-age", "0"]);
+    assert!(
+        error.contains("none of your saved folders can be searched")
+            && error.contains("Nothing was changed"),
+        "{error}"
+    );
+    assert!(home.exists("here/app/node_modules"));
+
+    // A folder that is gone can still be taken off the list.
+    let removed = home.json(&["purge", "folders", "remove", "old", "code", "--json"]);
+    assert_eq!(removed["removed"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        home.json(&["purge", "--dry-run", "--json"])["looked_in"],
+        "here"
+    );
+}
+
+#[test]
+fn an_assistant_can_use_the_saved_folders_but_not_change_them() {
+    use serde_json::json;
+
+    let home = Home::new();
+    node_project(&home, "code/shop");
+    node_project(&home, "other/blog");
+    let call = |id: u64, name: &str, arguments: Value| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        })
+    };
+
+    // Nothing saved and nothing named: it has to ask.
+    let replies = home.mcp(&[call(1, "purge_preview", json!({ "min_age_days": 0 }))]);
+    assert_eq!(replies[0]["result"]["isError"], true, "{replies:#?}");
+    assert!(
+        replies[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no saved folders"),
+        "{replies:#?}"
+    );
+
+    home.ok(&["purge", "folders", "add", "code"]);
+    let replies = home.mcp(&[
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        call(2, "purge_preview", json!({ "min_age_days": 0 })),
+        call(
+            3,
+            "purge_preview",
+            json!({ "paths": ["~/other"], "min_age_days": 0 }),
+        ),
+        call(4, "purge_folders_add", json!({ "paths": ["~/other"] })),
+    ]);
+    let saved = &replies[1]["result"]["structuredContent"];
+    assert_eq!(saved["roots_from"], "saved_folders", "{saved:#}");
+    assert_eq!(saved["selected"]["count"], 1);
+    assert!(
+        saved["selected"]["folders"][0]["path"]
+            .as_str()
+            .unwrap()
+            .contains("shop")
+    );
+    let named = &replies[2]["result"]["structuredContent"];
+    assert_eq!(named["roots_from"], "paths");
+    assert!(
+        named["selected"]["folders"][0]["path"]
+            .as_str()
+            .unwrap()
+            .contains("blog")
+    );
+    // No tool edits the list, under any name.
+    assert!(
+        replies[3]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown tool")
+    );
+    for tool in replies[0]["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        assert!(
+            !name.contains("folder") && !name.contains("saved"),
+            "{name}"
+        );
+    }
+    let list = home.json(&["purge", "folders", "--json"]);
+    assert_eq!(list["paths"].as_array().unwrap().len(), 1);
 }

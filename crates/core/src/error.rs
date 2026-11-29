@@ -46,6 +46,12 @@ pub enum Error {
     )]
     InvalidKeepList { file: PathBuf, line: usize },
 
+    #[error(
+        "line {line} of your saved purge folders is not a full path, so nothing was changed; \
+         fix or remove that line in {}, or name a folder: `dkit purge <path>`", file.display()
+    )]
+    InvalidSavedFolders { file: PathBuf, line: usize },
+
     #[error("cannot work out the full path of `{}`; give it without `..`", .0.display())]
     InvalidKeepPath(PathBuf),
 
@@ -57,6 +63,16 @@ pub enum Error {
 
     #[error("`{0}` matches more than one app; give the full path of one of: {1}")]
     SeveralApps(String, String),
+
+    #[error(
+        "--interval is a number of seconds from {least} to {most}; anything shorter is too \
+         little time to measure CPU load"
+    )]
+    InvalidInterval { least: f64, most: u64 },
+
+    /// The message says what stopped the update and that nothing changed.
+    #[error("{0}")]
+    Update(String),
 
     #[error("scan cancelled")]
     Cancelled,

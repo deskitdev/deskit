@@ -43,12 +43,15 @@ Safe to run without asking. Add `--json` to any of them and read the fields rath
 | Which apps are installed | `dkit uninstall --list --json` (macOS) |
 | What removing an app would take | `dkit uninstall <app> --dry-run --json` (macOS) |
 | Why the machine is slow | `dkit status --json` |
+| How load changes over a while | `dkit status --json --watch --count <n> --interval <seconds>` |
 | Whether anything is worth a look | `dkit doctor --json` |
 | What past cleanups removed | `dkit history --json`, then `dkit history <run-id> --json` |
 | What is protected | `dkit keep --json` |
 | What the rules cover | `dkit clean --rules --json`, `dkit purge --kinds --json`, `dkit installers --kinds --json` |
 
 Without `--json` or `--plain`, some commands open a full-screen view when run in a terminal. Always pass one of the two.
+
+`dkit status --json --watch` prints one JSON object per line, each with the same fields as `dkit status --json`, every 2 seconds unless `--interval` says otherwise. Always give it `--count`: without one it runs until it is stopped, and you would wait on it for good. `--watch` needs `--json`.
 
 `dkit doctor` reports and fixes nothing. Each check has a `state`: `ok`, `note` or `unknown`. Pass a `note` on with its `advice` and let the person act on it; do not carry the advice out yourself, for example by deleting a startup item's file. `unknown` means the check could not be made, not that something is wrong. On Linux and Windows only the disk space check exists.
 
@@ -74,7 +77,8 @@ dkit purge <folder> --dry-run --json
 dkit purge <folder> --yes --json
 ```
 
-- Always name the folder to look in. It must be inside the home folder.
+- Name the folder to look in. It must be inside the home folder.
+- With no folder, `dkit purge` looks in the folders the person saved with `dkit purge folders`, or in the current folder when none are saved. The preview says which: `looked_in` is `saved`, `named` or `here`, and `roots` lists the folders. Read both before going on, and tell the person where it looked. `dkit purge folders --json` shows the saved list.
 - Only projects with no activity for 30 days are selected. `--min-age <days>` changes that; `--min-age 0` selects everything found. Do not lower it unless the person asks.
 - Say which projects are affected. After a purge they must install or build again before working on those projects.
 - To purge only some projects, pass those project folders as the paths.
@@ -141,6 +145,13 @@ Give them the command and stop:
 - `dkit completion <shell>`: it prints a script for their shell. Do not add it to their startup files unasked.
 - `dkit release`: delete held items for good.
 - `dkit keep remove <path>`: remove a protection.
+- `dkit purge folders add <path>` and `dkit purge folders remove <path>`: where a purge looks when no folder is named. It is their list; change it only when they ask.
+- `dkit update`: replace `dkit` with the latest release. It is the only command that uses the network. `dkit update --check --json` only looks: it reads one small file and downloads no program. It still uses the network, so run it when they ask whether an update exists, not as a habit.
+- `dkit remove`: remove Deskit itself. It deletes everything still held, which ends undo for good. `dkit remove --dry-run --json` shows what would go and is safe to run.
+
+## When something looks wrong
+
+If `dkit` did something the person did not expect, or they want to report a bug, run the same command again as a preview with `--debug` added. The log comes on stderr, one line each starting with `debug`, and says what was looked at and why each thing was taken or left; stdout is unchanged, so `--json` still parses. The log names files and folders on their machine. Show it to them and let them decide what to share; do not send it anywhere yourself.
 
 ## Reporting
 

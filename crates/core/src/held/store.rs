@@ -130,7 +130,8 @@ impl Store {
         &self.root
     }
 
-    fn runs_dir(&self) -> PathBuf {
+    /// The folder every run is under: held items and the record of each.
+    pub fn runs_dir(&self) -> PathBuf {
         self.root.join("runs")
     }
 
@@ -247,6 +248,12 @@ impl Store {
             items: manifest.held_count(),
         };
         let items = self.items_dir(id);
+        log::debug!(
+            "release {id}: deleting {} held items, {} bytes, in {}",
+            released.items,
+            released.bytes,
+            items.display()
+        );
         match fs::remove_dir_all(&items) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -285,6 +292,15 @@ impl Store {
                 Ok(_) => fs::remove_file(&path),
                 Err(e) => Err(e),
             };
+            log::debug!(
+                "run {}: freeing item {} ({}): {}",
+                manifest.id,
+                item.index,
+                item.original.display(),
+                deleted
+                    .as_ref()
+                    .map_or_else(|e| e.to_string(), |()| "deleted".to_string())
+            );
             if deleted.is_ok() {
                 item.status = ItemStatus::Released;
                 released.bytes += item.bytes;

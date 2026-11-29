@@ -8,6 +8,8 @@ Bug reports, ideas and pull requests are welcome.
 
 Say which system you are on, the output of `dkit --version`, what you ran and what happened. For anything about cleaning, the output of the same command with `--dry-run` helps most: it shows what Deskit saw without changing anything.
 
+Adding `--debug` helps more still. It prints what Deskit looked at and why it took or left each thing, on stderr: `dkit clean --dry-run --debug 2> debug.txt`. The log names files and folders on your machine, so read it and cut what you would rather not share before attaching it. See [`--debug`](docs/README.md#--debug).
+
 If Deskit removed something it should not have, say so in the title. `dkit history` shows what each run took, and `dkit undo` puts back whatever is still held.
 
 ## Setting up
@@ -33,6 +35,8 @@ These are the rules that matter most. The complete list is in [AGENTS.md](AGENTS
   ```
 
   For uninstall, also set `DESKIT_APPLICATIONS_DIR` to a folder of fake app bundles.
+
+- **`dkit update` and `dkit remove` act on the program that is running.** Never try them with the `dkit` in `target/` or one you use. Copy the binary into a scratch folder, run that copy with a fake `HOME`, and for update set `DESKIT_DOWNLOAD_BASE` to a folder of release files you made, so nothing is downloaded.
 
 - **Tests never touch the real system.** They use temporary folders and a hand-built environment.
 - **Do not loosen a safety limit to make a rule work.** What clean, purge, installers and uninstall may never take is decided in code (`clean/guard.rs`, `purge/`, `installers/`, `uninstall/`). A new exception is a design decision: raise it in an issue first.

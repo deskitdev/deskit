@@ -21,8 +21,10 @@ A skill is advice the agent is expected to follow. Unlike [`dkit mcp`](mcp.md), 
 1. **No interactive screen without a terminal.** When output is piped or redirected, or with `--plain` or `--json`, every command prints once and exits.
 2. **`--json` works on every command** and prints one JSON document on stdout.
 3. **Errors go to stderr** and the exit code is `1`. With `--json` the error is `{"error": "..."}`.
-4. **Nothing that changes files runs without a go-ahead.** Outside a terminal, `dkit clean`, `dkit purge`, `dkit installers`, `dkit uninstall` and `dkit release` refuse unless `--yes` is given.
+4. **Nothing that changes files runs without a go-ahead.** Outside a terminal, `dkit clean`, `dkit purge`, `dkit installers`, `dkit uninstall`, `dkit release`, `dkit update` and `dkit remove` refuse unless `--yes` is given.
 5. **Colour is off when piped.** `NO_COLOR=1` forces it off, `FORCE_COLOR=1` forces it on.
+6. **The network is used by `dkit update` and by nothing else.** No command checks for updates by itself.
+7. **`--debug` adds a log on stderr and leaves stdout alone**, so `--json --debug` still prints one JSON document on stdout. See [`--debug`](README.md#--debug).
 
 ## Safe to run at any time
 
@@ -30,6 +32,7 @@ These only read:
 
 ```sh
 dkit status --json
+dkit status --json --watch --count 10   # ten snapshots, one per line
 dkit doctor --json
 dkit analyze <path> --json
 dkit clean --dry-run --json
@@ -43,7 +46,11 @@ dkit installers --kinds --json
 dkit history --json
 dkit history <run-id> --json
 dkit keep --json
+dkit purge folders --json
+dkit remove --dry-run --json
 ```
+
+`dkit update --check --json` changes nothing either, but it downloads the latest release to read its version. It is the one reading command that uses the network.
 
 ## Changing things
 
@@ -70,6 +77,21 @@ dkit keep remove <path>... --json   # allow them to be cleaned again
 ```
 
 The keep list needs no `--yes`: it only ever stops files from being cleaned.
+
+```sh
+dkit purge folders add <path>... --json     # where a bare `dkit purge` looks
+dkit purge folders remove <path>... --json
+dkit purge --yes --json                     # purge across the saved folders
+```
+
+Saving a folder needs no `--yes` either: it removes nothing, and gives purge no power it would not have with the folder named.
+
+```sh
+dkit update --yes --json            # replace dkit with the latest release
+dkit remove --yes --json            # delete Deskit's own files, held files included, and the program
+```
+
+These two act on Deskit itself and are the person's to decide. An agent should not run either unasked.
 
 ### Recommended flow for an agent
 
@@ -169,7 +191,24 @@ Only use `--release` or `dkit release` when the person asks for the space to be 
 - `idle_days` is whole days since the project last showed activity, or `null` when that could not be worked out; such folders are not selected.
 - `--min-age <days>` changes what is selected (default 30; 0 selects everything).
 
-`dkit purge --yes --json` prints the same shape as `dkit clean --yes --json`. Before purging for someone, show them the preview: build folders take time and bandwidth to get back.
+The preview also has `looked_in`, which says how `roots` were chosen: `named` (folders were given), `saved` (none were given, so the [saved folders](commands/purge.md#saved-folders) were used) or `here` (none were given or saved, so the current folder was used). `saved_not_searched` lists saved folders that could not be searched, each with a `reason`.
+
+`dkit purge --yes --json` prints the same shape as `dkit clean --yes --json`, plus `roots`: the folders that were searched. Before purging for someone, show them the preview: build folders take time and bandwidth to get back.
+
+`dkit purge folders --json`, also printed by `purge folders add` and `purge folders remove`:
+
+```json
+{
+  "file": "/Users/sam/Library/Application Support/Deskit/purge-folders.txt",
+  "paths": ["/Users/sam/code", "/Users/sam/work"],
+  "added": ["/Users/sam/work"],
+  "removed": [],
+  "unchanged": [],
+  "not_searched": []
+}
+```
+
+`paths` is the list as it now stands. `not_searched` holds saved folders that cannot be searched right now, each with a `path` and a `reason`, such as one that has been deleted.
 
 `dkit installers --dry-run --json`
 
@@ -266,6 +305,21 @@ Only use `--release` or `dkit release` when the person asks for the space to be 
 `dkit release --yes --json` prints an array of `{ "run_id", "bytes", "items" }`, one per run released.
 
 `dkit status --json` has `host`, `cpu`, `memory`, `disks`, `networks`, `process_count` and `top_processes`.
+
+`dkit status --json --watch` prints that same object again and again, each on one line (JSON Lines), every `--interval` seconds (default 2, at least 0.2), each line sent as soon as it is taken:
+
+```sh
+dkit status --json --watch --interval 5 --count 12   # one minute, then exit
+dkit status --json --watch | while read -r line; do ...; done
+```
+
+- It ends with exit code 0 after `--count` lines, or when its reader closes the pipe. Otherwise it runs until it is interrupted.
+- The first line arrives after about 0.2 seconds and is measured over that window, as the one-off report is. Later lines cover the interval before them.
+- Without `--json` it is refused. See [System status](commands/status.md#a-stream-for-programs).
+
+`dkit update --check --json` and `dkit update --yes --json` have `current`, `latest`, `state` (`up_to_date`, `available`, `updated`, `ahead` or `managed`), `path`, `origin` (`standalone`, `homebrew`, `cargo` or `build`) and `command`. A copy that Homebrew or cargo installed is never replaced: `state` is `managed`, `command` is what to run instead, and the exit code is 0. See [Update](commands/update.md#output).
+
+`dkit remove --dry-run --json` has `dry_run`, `data_dir`, `items`, `total_bytes`, the `held_*` counts of what undo would lose, `left_alone` and `program`. `dkit remove --yes --json` has `removed`, `removed_bytes`, `data_dir_removed`, `program_removed`, `failed` and `program`. See [Remove](commands/remove.md#output).
 
 `dkit doctor --json` has `checked_unix`, `checks` and `limits`. Each check has `id`, `title`, `state` (`ok`, `note` or `unknown`), `summary`, `items` and `advice`. The exit code is `0` whatever the checks say. See [Doctor](commands/doctor.md#output).
 

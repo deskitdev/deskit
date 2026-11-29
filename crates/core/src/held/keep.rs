@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 
 use crate::env::{Env, real_path};
+use crate::fsutil::temp_beside;
 use crate::{Error, Result};
 
 const FILE_NAME: &str = "keep.txt";
@@ -28,9 +29,14 @@ pub struct KeepList {
 }
 
 impl KeepList {
+    /// Where the list for `env` is stored, whether or not it exists yet.
+    pub fn file_for(env: &Env) -> PathBuf {
+        env.data_dir().join(FILE_NAME)
+    }
+
     /// Reads the list for `env`. A missing file is an empty list.
     pub fn load(env: &Env) -> Result<Self> {
-        let file = env.data_dir().join(FILE_NAME);
+        let file = Self::file_for(env);
         let text = match fs::read_to_string(&file) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -53,6 +59,7 @@ impl KeepList {
         }
         paths.sort();
         paths.dedup();
+        log::debug!("keep list: {} entries from {}", paths.len(), file.display());
         Ok(Self { file, paths })
     }
 
@@ -67,7 +74,7 @@ impl KeepList {
             text.push_str(&path.to_string_lossy());
             text.push('\n');
         }
-        let temp = self.file.with_extension("txt.tmp");
+        let temp = temp_beside(&self.file);
         fs::write(&temp, text)
             .and_then(|()| fs::rename(&temp, &self.file))
             .map_err(fail)

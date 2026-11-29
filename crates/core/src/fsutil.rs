@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs::Metadata;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use jwalk::WalkDir;
@@ -33,6 +33,16 @@ pub(crate) fn first_sighting(meta: &Metadata, seen: &mut LinkSet) -> bool {
 #[cfg(not(unix))]
 pub(crate) fn first_sighting(_meta: &Metadata, _seen: &mut LinkSet) -> bool {
     true
+}
+
+/// Where a file of Deskit's own is written before it takes the place of
+/// the one it replaces, so a crash never leaves half a file under the real
+/// name. One rule for every such file, so `remove` knows what an
+/// interrupted save can leave behind.
+pub(crate) fn temp_beside(file: &Path) -> PathBuf {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    file.with_file_name(name)
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

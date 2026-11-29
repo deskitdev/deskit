@@ -135,6 +135,14 @@ pub fn run(env: &Env, now: SystemTime) -> Report {
         checks.push(system::snapshots());
         checks.push(logs(&below(env.home(), "Library/Logs")));
     }
+    for check in &checks {
+        log::debug!(
+            "doctor: {} is {:?}: {}",
+            check.id,
+            check.state,
+            check.summary
+        );
+    }
     Report {
         checked_unix: now
             .duration_since(UNIX_EPOCH)

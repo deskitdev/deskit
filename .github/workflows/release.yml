@@ -94,4 +94,6 @@ jobs:
           case "$GITHUB_REF_NAME" in
             *-*) notes="This is an early test version. It has been used on macOS only; the Windows and Linux builds pass their tests but have not been tried on real machines. Preview with \`--dry-run\` before removing anything." ;;
           esac
+          # What `dkit update --check` reads, so it need not download a build.
+          echo "${GITHUB_REF_NAME#v}" > dist/version.txt
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$notes" --generate-notes

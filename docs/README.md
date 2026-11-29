@@ -18,8 +18,34 @@ One page per command, in [`commands/`](commands).
 | [Keep list](commands/keep.md) | `dkit keep` | Your own list of what must never be removed |
 | [Undo, history and release](commands/undo.md) | `dkit undo`, `dkit history`, `dkit release` | Puts cleaned items back, shows past runs, frees held space |
 | [Completion](commands/completion.md) | `dkit completion` | Prints a tab-completion script for your shell |
+| [Update](commands/update.md) | `dkit update` | Replaces `dkit` with the latest release, after checking the download; the only command that uses the network |
+| [Remove](commands/remove.md) | `dkit remove` | Removes Deskit itself: the files it keeps, and the program |
 
 Run `dkit` with no command in a terminal to choose from a menu: press a number, the first letter, or move and press enter. It only chooses; the command then runs exactly as if you had typed it. When the command ends you are back at the menu, after a key press if it printed something to read. Press `q` in the menu to leave. Outside a terminal, a bare `dkit` prints the help text and exits with code 2.
+
+## Options every command takes
+
+| Option | What it does |
+|---|---|
+| `--plain` | Print once as text, without opening a full-screen view |
+| `--json` | Print once as JSON, for scripts and agents. See [Scripts and AI agents](automation.md) |
+| `--debug` | Also say what was looked at and why each thing was taken or left |
+
+In a terminal some commands open a full-screen view. Piped, or with `--plain` or `--json`, every command prints once and exits.
+
+### `--debug`
+
+For bug reports. It adds a log of what Deskit did: which rules and folders it considered, why an item was skipped or refused (the built-in limits, your keep list, its age, missing proof), each system program it ran and how long that took, and each item it moved into holding.
+
+```sh
+dkit clean --dry-run --debug 2> debug.txt   # the report on screen, the log in a file
+dkit clean --dry-run --json --debug         # JSON on stdout, the log on stderr
+```
+
+- The log goes to **stderr**, one line each starting with `debug`, so the report on stdout is unchanged and `--json` output still parses.
+- A full-screen view owns the terminal, so there the log is written to **`debug.log` in [Deskit's data folder](commands/undo.md#where-things-are-held)** instead, and the file's path is printed when the view closes. Each such run replaces the file. Add `--plain` to get the log on stderr.
+- **The log names files and folders on your machine and stays on your machine.** Deskit sends it nowhere. Read it before you attach it to a bug report, and cut what you would rather not share.
+- Without `--debug` nothing is logged and nothing is slower.
 
 Sizes are counted the way your system counts them, so they match its file manager: 1 GB is 1000 MB on macOS and Linux, and 1024 MB on Windows. With `--json`, sizes are always plain bytes.
 

@@ -6,7 +6,7 @@
 # It downloads the latest release for this machine, checks it against its
 # published checksum, and puts one file, `dkit`, in ~/.local/bin. Nothing
 # needs administrator rights and nothing else is changed. To remove it,
-# delete that file.
+# run `dkit remove`, or delete that file.
 #
 #   DESKIT_INSTALL_DIR   where to put `dkit` (default: ~/.local/bin)
 #   DESKIT_VERSION       a release tag such as v0.1.0 (default: the latest)

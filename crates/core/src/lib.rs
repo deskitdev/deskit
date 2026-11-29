@@ -13,12 +13,15 @@ pub mod error;
 pub mod format;
 mod fsutil;
 pub mod held;
+pub mod install;
 pub mod installers;
 mod plist;
 mod program;
 pub mod purge;
+pub mod remove;
 pub mod status;
 pub mod uninstall;
+pub mod update;
 
 pub use env::Env;
 pub use error::{Error, Result};

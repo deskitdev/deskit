@@ -6,7 +6,8 @@ Things to know before using or recommending it:
 
 - Every command that removes files has a preview (`--dry-run`) and does nothing without a go-ahead (`--yes`) outside a terminal.
 - Removed files that cost something to get back are held for 7 days and `dkit undo` puts them back. Only `dkit release`, or `--release`, deletes for good. `dkit installers` has no `--release`: installer files are always held.
-- Every command prints JSON with `--json`.
+- Every command prints JSON with `--json`. `dkit status --json --watch` prints one JSON object per line until stopped.
+- It never uses the network by itself. Only `dkit update`, typed by the person, downloads anything.
 - AI assistants should use the MCP server (`dkit mcp`) where they can. It only removes what a preview showed, and anything a person could miss stays held for 7 days: only the person can end that early.
 - Status: early. Tested on macOS only; Windows and Linux are untested on real machines.
 - There is no desktop app yet. One is planned, built on the same engine; today Deskit is the `dkit` command and its MCP server.
@@ -30,24 +31,29 @@ Then connect yourself to it, so that the preview and hold rules are enforced rat
 
 Installing changes the person's machine and their assistant's setup. Do it when they ask for it, not because a task would be easier with it. After installing, do not clean anything until they ask.
 
+Updating and removing Deskit are the person's to do: `dkit update` and `dkit remove`. Give them the command; do not run either unasked. A copy from Homebrew or cargo is updated and removed with that tool, and both commands say which line to run.
+
 ## Using it
 
 - [Overview and quick start](README.md): what it does and the main commands
 - [AI assistants (MCP)](docs/mcp.md): setup for `dkit mcp` (plugins for Claude Code, Codex and Gemini CLI, or any MCP client), the tools, and what an assistant cannot do
 - [Scripts and agents with a shell](docs/automation.md): JSON output shapes, exit codes, what needs `--yes`
+- [All commands and the options every command takes](docs/README.md): including `--debug`, a log for bug reports that stays on the machine
 - [Agent skill](skills/deskit/SKILL.md): instructions for an agent driving `dkit` from a shell
 
 ## Commands
 
 - [clean](docs/commands/clean.md): caches, logs and leftovers; rules, costs, and what can never be cleaned
-- [purge](docs/commands/purge.md): build and dependency folders in projects that have been idle
+- [purge](docs/commands/purge.md): build and dependency folders in projects that have been idle; `dkit purge folders` saves the folders to look in
 - [uninstall](docs/commands/uninstall.md): an app together with the settings, data and caches it left behind (macOS only)
 - [installers](docs/commands/installers.md): installer files (.dmg, .pkg, .deb, .rpm, .msi) at the top of Downloads and Desktop, recognised by content as well as name; always held for undo
 - [undo, history and release](docs/commands/undo.md): put items back, see past runs, free held space
 - [keep](docs/commands/keep.md): the user's list of what must never be removed
 - [analyze](docs/commands/analyze.md): what is using disk space, folder by folder
-- [status](docs/commands/status.md): CPU, memory, disks, network and processes
+- [status](docs/commands/status.md): CPU, memory, disks, network and processes; `--watch` with `--json` streams snapshots
 - [completion](docs/commands/completion.md): prints a tab-completion script for bash, zsh, fish, PowerShell or elvish; writes nothing
+- [update](docs/commands/update.md): replaces a `dkit` that the install script put in place with the latest release, after checking its checksum; the only command that uses the network
+- [remove](docs/commands/remove.md): removes Deskit itself, held files included; shows the list first
 - [doctor](docs/commands/doctor.md): a read-only report of a few checks (disk nearly full; on macOS also startup items whose program is gone, unreadable settings files, snapshots, log size, disk health); fixes nothing
 
 ## Optional

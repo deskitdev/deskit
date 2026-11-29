@@ -95,9 +95,17 @@ pub struct Menu {
     /// The folder `dkit` was started in.
     here: PathBuf,
     disk: Option<Disk>,
+    /// How many folders are saved for purge, which then looks there and not
+    /// in the folder `dkit` was started in.
+    saved_folders: usize,
 }
 
 impl Menu {
+    pub fn with_saved_folders(mut self, count: usize) -> Self {
+        self.saved_folders = count;
+        self
+    }
+
     /// `last` is the command run from the menu before, so that coming back
     /// lands on the same line.
     pub fn new(home: PathBuf, here: PathBuf, disk: Option<Disk>, last: Option<&str>) -> Self {
@@ -109,6 +117,7 @@ impl Menu {
             home,
             here,
             disk,
+            saved_folders: 0,
         }
     }
 
@@ -151,14 +160,9 @@ impl Menu {
 }
 
 /// Shows the menu. Returns the chosen command, or `None` if the user left.
-pub fn run(
-    home: PathBuf,
-    here: PathBuf,
-    disk: Option<Disk>,
-    last: Option<&str>,
-) -> Result<Option<&'static str>> {
+pub fn run(menu: Menu) -> Result<Option<&'static str>> {
     let mut terminal = ratatui::init();
-    let result = session(&mut terminal, Menu::new(home, here, disk, last));
+    let result = session(&mut terminal, menu);
     ratatui::restore();
     result
 }
@@ -223,7 +227,13 @@ pub fn draw(frame: &mut Frame, menu: &mut Menu) {
                 ),
                 Span::raw(format!("   {}", entry.what)),
             ];
-            if entry.here {
+            if entry.command == "purge" && menu.saved_folders > 0 {
+                let folders = match menu.saved_folders {
+                    1 => "your saved folder".to_string(),
+                    count => format!("your {count} saved folders"),
+                };
+                spans.push(dim(format!("  in {folders}")));
+            } else if entry.here {
                 spans.push(dim(format!("  in {here}")));
             }
             ListItem::new(Line::from(spans))
@@ -292,6 +302,14 @@ mod tests {
         // Commands that work on a folder say which one.
         assert!(text.contains("Remove build folders from old projects  in ~/code"));
         assert!(!text.contains("leftovers  in"));
+        // With folders saved, purge looks there wherever dkit was started.
+        let mut saved = menu().with_saved_folders(2);
+        let text_saved = render_to_string(96, 16, |frame| draw(frame, &mut saved));
+        assert!(
+            text_saved.contains("old projects  in your 2 saved folders")
+                && text_saved.contains("disk space  in ~/code"),
+            "{text_saved}"
+        );
         assert!(text.contains("Nothing is removed without a list to review"));
         assert!(text.contains("dkit --help"));
         assert!(text.find("Clean").unwrap() < text.find("History").unwrap());

@@ -202,14 +202,16 @@ const TOOLS: &[Tool] = &[
                       others) in projects under the given folders. Changes nothing. Only \
                       projects with no activity for min_age_days are selected; the rest are \
                       listed as active. Returns a plan_token for `purge`. Show the person which \
-                      projects are affected: they will have to install or build again.",
+                      projects are affected: they will have to install or build again. Without \
+                      `paths` it looks in the folders the person saved with \
+                      `dkit purge folders`; that list is theirs and cannot be changed from here.",
         properties: r#"{"paths":{"type":"array","items":{"type":"string"},"minItems":1,
-            "description":"Folders to look in, inside the home folder: full paths, or starting with ~/."},
+            "description":"Folders to look in, inside the home folder: full paths, or starting with ~/. Leave out to use the folders the person has saved."},
             "min_age_days":{"type":"integer","minimum":0,
             "description":"Only select projects idle at least this long. Default 30. 0 selects everything found."},
             "exclude":{"type":"array","items":{"type":"string"},
             "description":"Projects or folders to leave out of the plan: full paths, or starting with ~/."}}"#,
-        required: &["paths"],
+        required: &[],
         changes_files: false,
     },
     Tool {
@@ -637,10 +639,28 @@ fn purge_preview(
     plans: &mut Plans,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Value> {
-    let roots = args.paths("paths", env)?;
-    if roots.is_empty() {
-        bail!("`paths` needs at least one folder to look in");
+    let named = args.paths("paths", env)?;
+    // With no folder named, the ones the person saved are used. This only
+    // reads their list; nothing in this server can add to it or cut it.
+    let from_saved = args.get("paths").is_none();
+    if !from_saved && named.is_empty() {
+        bail!(
+            "`paths` needs at least one folder to look in. Leave it out to use the folders \
+             the person has saved."
+        );
     }
+    let (roots, not_searched) = if from_saved {
+        let (usable, unusable) = purge::SavedFolders::load(env)?.usable(env);
+        if usable.is_empty() {
+            bail!(
+                "`paths` was not given and the person has no saved folders that can be \
+                 searched. Ask which folder holds their projects and pass it as `paths`."
+            );
+        }
+        (usable, unusable)
+    } else {
+        (named, Vec::new())
+    };
     let exclude = args.paths("exclude", env)?;
     let options = purge::Options {
         min_idle_days: match args.number("min_age_days")? {
@@ -706,6 +726,8 @@ fn purge_preview(
         "plan_token": token,
         "plan_expires_in_seconds": plans.lifetime.as_secs(),
         "roots": plan.roots,
+        "roots_from": if from_saved { "saved_folders" } else { "paths" },
+        "saved_folders_not_searched": not_searched,
         "min_age_days": plan.min_idle_days,
         "total_bytes": total,
         "total": format::bytes(total),
@@ -1157,6 +1179,9 @@ mod tests {
             .collect();
         assert_eq!(removing, ["clean", "purge", "installers", "uninstall"]);
         assert!(!exists("release") && !exists("keep_remove"));
+        // Updating or removing Deskit itself is the person's to do.
+        assert!(!exists("update") && !exists("remove"));
+        assert!(!names.iter().any(|name| name.contains("update")));
     }
 
     #[test]

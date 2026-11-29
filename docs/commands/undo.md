@@ -87,6 +87,8 @@ Inside Deskit's data folder, in `runs/<run id>/`:
 
 Do not move or edit what is in there by hand; `dkit undo` relies on it.
 
+The same folder holds your [keep list](keep.md) (`keep.txt`), your [saved purge folders](purge.md#saved-folders) (`purge-folders.txt`) and, after a full-screen view run with `--debug`, `debug.log`. Deskit keeps nothing anywhere else. [`dkit remove`](remove.md) deletes all of it.
+
 ## Known limits
 
 - An item on a different disk than your home folder cannot be moved aside yet. It is reported and left where it was.

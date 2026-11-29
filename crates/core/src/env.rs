@@ -67,6 +67,12 @@ impl Env {
         }
     }
 
+    /// Where the log of a `--debug` run goes when it cannot go to the
+    /// terminal, because a full-screen view is using it.
+    pub fn debug_log(&self) -> PathBuf {
+        self.data_dir().join("debug.log")
+    }
+
     /// The reason `path` must stay because of the user's keep list, if any.
     ///
     /// Only for taking things away: undo must still be able to put an item
@@ -122,6 +128,11 @@ impl Env {
                 from_env("XDG_CACHE_HOME").or_else(|| Some(home.join(".cache"))),
             );
         }
+        log::debug!(
+            "env: home {}, Deskit's folder {}",
+            env.home.display(),
+            env.data_dir().display()
+        );
         Ok(env)
     }
 }
