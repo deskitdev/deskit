@@ -57,24 +57,16 @@ fn snapshots_from(ran: Result<Ran, String>) -> Check {
     if count == 0 {
         return Check::ok(id, title, "No Time Machine snapshots on this disk.");
     }
-    let kept = counted(
-        count,
-        "Time Machine snapshot is",
-        "Time Machine snapshots are",
-    );
+    // Having snapshots is how Time Machine normally works, and macOS clears
+    // them when it needs the room. Calling that out on every run would be
+    // nagging, so the count is stated without asking for attention.
+    let kept = counted(count, "Time Machine snapshot", "Time Machine snapshots");
     let summary = match oldest {
-        Some(day) if count == 1 => format!("{kept} kept on this disk, from {day}."),
-        Some(day) => format!("{kept} kept on this disk, the oldest from {day}."),
-        None => format!("{kept} kept on this disk."),
+        Some(day) if count == 1 => format!("{kept} on this disk, from {day}."),
+        Some(day) => format!("{kept} on this disk, oldest from {day}."),
+        None => format!("{kept} on this disk."),
     };
-    Check::note(
-        id,
-        title,
-        summary,
-        Vec::new(),
-        "macOS removes them itself when the space is needed. How much they hold cannot be \
-         read without administrator rights.",
-    )
+    Check::ok(id, title, summary)
 }
 
 pub(super) fn disk_health() -> Check {
@@ -159,17 +151,18 @@ mod tests {
         );
         assert_eq!(parse_snapshots(&text), (3, Some("2026-11-20".into())));
         let check = snapshots_from(said(&text));
-        assert_eq!(check.state, State::Note);
+        // Counted, but not something that asks for attention.
+        assert_eq!(check.state, State::Ok);
         assert_eq!(
             check.summary,
-            "3 Time Machine snapshots are kept on this disk, the oldest from 2026-11-20."
+            "3 Time Machine snapshots on this disk, oldest from 2026-11-20."
         );
-        assert!(check.advice.unwrap().contains("removes them itself"));
+        assert!(check.advice.is_none() && check.items.is_empty());
 
         let one = snapshots_from(said("com.apple.TimeMachine.2026-11-20-101500.local\n"));
         assert_eq!(
             one.summary,
-            "1 Time Machine snapshot is kept on this disk, from 2026-11-20."
+            "1 Time Machine snapshot on this disk, from 2026-11-20."
         );
         // A name without a day in it is still a snapshot.
         for odd in ["soon", "2026-11-2x-101500", "20261120-101500.local", ""] {
@@ -178,7 +171,7 @@ mod tests {
         }
         assert_eq!(
             snapshots_from(said("com.apple.TimeMachine.soon\n")).summary,
-            "1 Time Machine snapshot is kept on this disk."
+            "1 Time Machine snapshot on this disk."
         );
     }
 

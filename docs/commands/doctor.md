@@ -28,7 +28,7 @@ On a healthy machine the report is a handful of lines ending in "Nothing needs a
 | Disk health | What the startup disk reports about itself (its SMART status) | The status is anything other than "Verified" or "Not Supported" | macOS |
 | Startup items | The files in `~/Library/LaunchAgents`, each of which starts a program when you log in | A file names a program, by its full path, that is no longer there | macOS |
 | Settings files | The files directly in `~/Library/Preferences` | A file cannot be read as a property list | macOS |
-| Time Machine snapshots | The local snapshots Time Machine keeps on the startup disk | There are any: how many, and the day of the oldest | macOS |
+| Time Machine snapshots | The local snapshots Time Machine keeps on the startup disk | Never: the count and the day of the oldest are shown under "Nothing to note" | macOS |
 | Logs | The size of `~/Library/Logs` | It holds more than 500 MB | macOS |
 
 On Linux and Windows only the disk space check exists so far, and the report says so. The others read places and tools that only macOS has, and nothing has been guessed for the other systems.
@@ -46,7 +46,7 @@ A file with no program in it at all is counted as fine. The startup items in `/L
 
 **Settings files.** A file counts only when it fails to parse. Empty files, lock files, and the few files macOS keeps private to itself are left out. An app usually makes its settings file again, starting from its defaults, if the damaged one is moved away.
 
-**Time Machine snapshots.** Snapshots that system updates leave on the same list are not counted. macOS removes local snapshots itself when the space is needed. How much they hold cannot be read without administrator rights, so only the count and the oldest day are shown.
+**Time Machine snapshots.** Having some is how Time Machine normally works, so they are counted and not flagged. Snapshots that system updates leave on the same list are not counted. macOS removes local snapshots itself when the space is needed. How much they hold cannot be read without administrator rights, so only the count and the oldest day are shown.
 
 **Logs.** `dkit clean --dry-run` shows which logs can be removed.
 
