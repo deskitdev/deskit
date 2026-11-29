@@ -30,7 +30,7 @@ esac
 case "$(uname -m)" in
     arm64 | aarch64) arch="aarch64" ;;
     x86_64 | amd64) arch="x86_64" ;;
-    *) fail "no build for $(uname -m) yet. Build from source: https://github.com/$repo#develop" ;;
+    *) fail "no build for $(uname -m) yet. Build from source: https://github.com/$repo#quick-start" ;;
 esac
 file="dkit-$arch-$os.tar.gz"
 

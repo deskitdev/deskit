@@ -81,6 +81,7 @@ skills/deskit        SKILL.md: instructions for agents driving dkit from a shell
 gemini-extension.json  the same for Gemini CLI
 llms.txt             map of the docs for AI tools, and how an agent installs Deskit
 install.sh           installs the latest release for one user (macOS, Linux)
+CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pull request needs
 .github/workflows    ci.yml: checks on demand; release.yml: builds and publishes on a v* tag
 ```
 

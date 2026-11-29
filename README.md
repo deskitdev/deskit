@@ -1,6 +1,6 @@
 <div align="center">
   <h1>Deskit</h1>
-  <p><em>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI, with a desktop app on the way.</em></p>
+  <p>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI, with a desktop app on the way.</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
     <img src="https://img.shields.io/badge/built%20with-Rust-orange?style=flat-square" alt="Built with Rust">
@@ -38,13 +38,19 @@ A desktop app on the same engine is in the works: a live system monitor that sit
 
 ## Quick start
 
-**macOS and Linux**
+**macOS and Linux**, with Homebrew:
+
+```sh
+brew install deskitdev/tap/deskit
+```
+
+Or with the install script:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/deskitdev/deskit/main/install.sh | sh
 ```
 
-It puts one file, `dkit`, in `~/.local/bin`, after checking the download against its published checksum. No administrator rights. To remove Deskit, delete that file.
+The script puts one file, `dkit`, in `~/.local/bin`, after checking the download against its published checksum. No administrator rights. To remove Deskit, delete that file.
 
 **Windows**: download `dkit-x86_64-pc-windows-msvc.zip` from [Releases](https://github.com/deskitdev/deskit/releases/latest), unzip it, and put `dkit.exe` on your `PATH`.
 
@@ -107,15 +113,9 @@ An assistant can look, preview, clean and undo. It can only remove what a previe
 - [Scripts and agents with a shell](docs/automation.md): JSON shapes, exit codes, and an [agent skill](skills/deskit/SKILL.md)
 - [`llms.txt`](llms.txt): a map of the docs for AI tools
 
-## Develop
+## Contributing
 
-```sh
-cargo test                   # unit tests, and end-to-end tests against a throwaway home
-cargo clippy --all-targets
-cargo fmt
-```
-
-`crates/core` is the engine: all logic, no printing. `crates/cli` is the `dkit` binary: text, JSON, interactive views and the MCP server. Read the safety rules in [AGENTS.md](AGENTS.md) before running anything that removes files, and never test a real clean or purge against your own home folder. What is done and what comes next is in the [plan](docs/plan.md).
+Bug reports and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: Deskit removes files, so there are rules about testing it safely. What is done and what comes next is in the [plan](docs/plan.md).
 
 ## Author
 

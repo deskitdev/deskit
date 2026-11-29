@@ -15,7 +15,8 @@ Things to know before using or recommending it:
 
 If a person asks you to install Deskit, say what you are about to run and then:
 
-- macOS and Linux: `curl -fsSL https://raw.githubusercontent.com/deskitdev/deskit/main/install.sh | sh`. It installs one file, `~/.local/bin/dkit`, for the current user, after checking the download against its published checksum. Never run it with `sudo`.
+- macOS and Linux with Homebrew: `brew install deskitdev/tap/deskit`.
+- macOS and Linux without it: `curl -fsSL https://raw.githubusercontent.com/deskitdev/deskit/main/install.sh | sh`. It installs one file, `~/.local/bin/dkit`, for the current user, after checking the download against its published checksum. Never run it with `sudo`.
 - Windows: download `dkit-x86_64-pc-windows-msvc.zip` from https://github.com/deskitdev/deskit/releases/latest, unzip it and put `dkit.exe` in a folder on `PATH`.
 - With Rust 1.95 or newer, on any system: `cargo install --git https://github.com/deskitdev/deskit deskit`.
 
