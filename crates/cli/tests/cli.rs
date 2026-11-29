@@ -611,3 +611,46 @@ fn uninstall_previews_removes_an_app_with_its_files_and_undoes_it() {
     assert!(home.exists("Apps/Chat.app/Contents/Info.plist"));
     assert!(home.exists("Library/Preferences/com.example.chat.plist"));
 }
+
+#[test]
+fn help_leads_with_the_name_and_ends_with_examples_that_are_real() {
+    let home = Home::new();
+    let help = home.ok(&["--help"]);
+    assert!(help.contains("https://deskit.dev"), "{help}");
+    assert!(help.find("deskit.dev").unwrap() < help.find("Usage:").unwrap());
+    assert!(help.find("Examples:").unwrap() > help.find("Options:").unwrap());
+    // What we lay out by hand must fit a narrow terminal; the rest wraps.
+    let ours = help
+        .lines()
+        .take(4)
+        .chain(help.lines().skip_while(|l| *l != "Examples:"));
+    for line in ours {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+    // Each example names a command and options that exist.
+    for (command, option) in [
+        ("clean", "--dry-run"),
+        ("purge", "--dry-run"),
+        ("uninstall", "--dry-run"),
+    ] {
+        assert!(help.contains(&format!("dkit {command}")), "{command}");
+        assert!(home.ok(&[command, "--help"]).contains(option), "{command}");
+    }
+    // The assistant note is short and promises nothing about limits; the
+    // guide it points to does that.
+    assert!(help.contains("With AI: add dkit mcp as an MCP server"));
+    assert!(help.contains("https://github.com/deskitdev/deskit"));
+    assert!(!help.contains("cannot delete anything"));
+    assert!(
+        home.ok(&["mcp", "--help"])
+            .contains("Model Context Protocol")
+    );
+    // It is the assistant that runs it, so it is not listed as a command.
+    let commands = &help[help.find("Commands:").unwrap()..help.find("Options:").unwrap()];
+    assert!(
+        !commands.contains("mcp") && commands.contains("release"),
+        "{commands}"
+    );
+    // The banner belongs to the top level only.
+    assert!(!home.ok(&["clean", "--help"]).contains("deskit.dev"));
+}

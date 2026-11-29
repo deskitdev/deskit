@@ -90,6 +90,7 @@ llms.txt             map of the docs for AI tools
 - **Errors** use `thiserror` in core with messages a user can act on, and `anyhow` in the CLI.
 - **User-facing text is plain and specific.** Say what happened. No alarm, no exaggeration.
 - **Text output fits the terminal width.** Tests check line widths; shorten long paths with `squeeze`.
+- **The top-level help lists only what a person types.** `mcp` is hidden from its commands and explained in the closing note. The examples under it are checked by a test against commands and options that exist; keep them true.
 - **Comments explain why**, not what the code does.
 
 ## Adding a cleanup rule

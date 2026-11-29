@@ -6,7 +6,7 @@ It works with any assistant that supports the [Model Context Protocol](https://m
 
 ## Set it up
 
-The assistant starts Deskit itself; you only tell it the command.
+The assistant starts Deskit itself; you only tell it the command. You never run `dkit mcp` by hand, which is why `dkit --help` does not list it among the commands.
 
 Claude Code:
 

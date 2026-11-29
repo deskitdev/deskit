@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::time::{Instant, SystemTime};
 
 use anyhow::Result;
+use clap::builder::styling::{AnsiColor, Style as HelpStyle, Styles};
 use clap::{Parser, Subcommand};
 use deskit_core::held::{self, HOLD_PERIOD, Hold, KeepList, Released, Store};
 use deskit_core::{Env, analyze, clean, format, purge, status, uninstall};
@@ -19,7 +20,14 @@ use crate::plain::Style;
 ///
 /// Run on its own in a terminal, dkit opens a menu.
 #[derive(Parser)]
-#[command(name = "dkit", version, about)]
+#[command(
+    name = "dkit",
+    version,
+    about,
+    styles = help_styles(),
+    before_help = banner(),
+    after_help = examples()
+)]
 struct Cli {
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
@@ -31,6 +39,90 @@ struct Cli {
 
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+/// Colours for the help text, matching the interactive screens. clap leaves
+/// them out when the output is piped or `NO_COLOR` is set.
+fn help_styles() -> Styles {
+    Styles::styled()
+        .header(HELP_HEADER)
+        .usage(HELP_HEADER)
+        .literal(HELP_ACCENT)
+        .placeholder(AnsiColor::Cyan.on_default())
+}
+
+const HELP_HEADER: HelpStyle = HelpStyle::new().bold();
+const HELP_ACCENT: HelpStyle = AnsiColor::Cyan.on_default().bold();
+const HELP_DIM: HelpStyle = AnsiColor::BrightBlack.on_default();
+
+const LOGO: [&str; 4] = [
+    r"    _           _    _  _",
+    r" __| | ___  ___| |__(_)| |_",
+    r"/ _` |/ -_)(_-<| / /| ||  _|",
+    r"\__,_|\___|/__/|_\_\|_| \__|",
+];
+
+/// Shown above the help text.
+fn banner() -> String {
+    let (accent, dim) = (HELP_ACCENT, HELP_DIM);
+    let mut out = String::new();
+    for line in LOGO {
+        out.push_str(&format!("{accent}{line}{accent:#}\n"));
+    }
+    // The address sits beside the last line of the lettering.
+    out.pop();
+    out.push_str(&format!("   {dim}https://deskit.dev{dim:#}"));
+    out
+}
+
+/// What to type and what it does, for the examples under the help text.
+const EXAMPLES: [(&str, &str); 9] = [
+    ("dkit", "Choose a command from a menu"),
+    (
+        "dkit clean --dry-run",
+        "See what a clean would remove; changes nothing",
+    ),
+    ("dkit clean", "Review the list, untick what stays, confirm"),
+    (
+        "dkit purge ~/code --dry-run",
+        "See which build folders under ~/code would go",
+    ),
+    (
+        "dkit uninstall <app> --dry-run",
+        "See what removing an app would take with it",
+    ),
+    ("dkit undo", "Put back what the last run is holding"),
+    ("dkit keep add <path>", "Never remove this file or folder"),
+    ("dkit analyze ~", "Explore what is using disk space"),
+    (
+        "dkit clean --dry-run --json",
+        "The same preview for scripts and AI assistants",
+    ),
+];
+
+/// Shown below the help text. Every command that removes files has a
+/// preview, which the list of commands alone does not say.
+fn examples() -> String {
+    const COLUMN: usize = 30;
+    let (header, accent, dim) = (HELP_HEADER, HELP_ACCENT, HELP_DIM);
+    let mut out = format!("{header}Examples:{header:#}\n");
+    for (typed, what) in EXAMPLES {
+        // One too long for the column puts its explanation on the next line.
+        if typed.len() + 2 > COLUMN {
+            out.push_str(&format!(
+                "  {accent}{typed}{accent:#}\n  {:COLUMN$}{what}\n",
+                ""
+            ));
+        } else {
+            out.push_str(&format!("  {accent}{typed:<COLUMN$}{accent:#}{what}\n"));
+        }
+    }
+    out.push_str(&format!(
+        "\n{dim}Nothing is removed without a list to review first.\n\
+         With AI: add {dim:#}{accent}dkit mcp{accent:#}{dim} as an MCP server · \
+         https://github.com/deskitdev/deskit{dim:#}"
+    ));
+    out
 }
 
 #[derive(Subcommand)]
@@ -107,9 +199,14 @@ enum Command {
     },
     /// Run as a server for AI assistants (Model Context Protocol).
     ///
-    /// An assistant can then look at this machine, preview a clean or purge,
-    /// carry it out once you agree, and undo it. It cannot release held
-    /// items: making a removal final stays with you.
+    /// Not something to type yourself: add `dkit mcp` to an assistant as an
+    /// MCP server and it starts this when it needs to. It can then look at
+    /// this machine, preview a clean or purge, carry it out once you agree,
+    /// and undo it. It cannot release held items: making a removal final
+    /// stays with you.
+    // Left out of the list of commands, which is for what a person types.
+    // The help text explains it under its own heading instead.
+    #[command(hide = true)]
     Mcp,
     /// Delete what earlier cleans are holding. Frees the space, ends undo.
     Release {
