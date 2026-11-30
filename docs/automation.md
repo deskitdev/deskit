@@ -325,10 +325,17 @@ With more than one app named, the preview has a different shape: the same object
 
 `dkit release --yes --json` prints an array of `{ "run_id", "bytes", "items" }`, one per run released.
 
-`dkit status --json` has `host`, `cpu`, `memory`, `disks`, `disk_io`, `networks`, `battery`, `temperatures`, `process_count` and `top_processes`.
+`dkit status --json` has `host`, `cpu`, `memory`, `disks`, `disk_io`, `networks`, `battery`, `temperatures`, `gpus`, `fans`, `process_count` and `top_processes`. Besides its load, `cpu` has `load_average`, `time` and `kinds`.
 
 ```json
 {
+  "cpu": { "brand": "Apple M4 Pro", "cores": 14, "usage_percent": 12.5, "per_core_percent": [34.0, 30.1, 35.2, 32.8, 9.9, 7.1, 8.0, 6.5, 5.2, 3.0, 2.1, 1.0, 0.0, 0.0],
+    "load_average": { "one": 3.77, "five": 3.94, "fifteen": 3.79 },
+    "time": { "user_percent": 6.0, "system_percent": 8.0, "idle_percent": 85.0 },
+    "kinds": [{ "name": "Performance", "cores": 10, "core_indexes": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13], "usage_percent": 4.3 },
+              { "name": "Efficiency", "cores": 4, "core_indexes": [0, 1, 2, 3], "usage_percent": 33.0 }] },
+  "gpus": [{ "name": "Apple M4 Pro", "usage_percent": 0.0, "memory_used_bytes": 971112448, "memory_total_bytes": null }],
+  "fans": [],
   "disks": [{ "name": "Macintosh HD", "mount_point": "/", "total_bytes": 994662584320, "available_bytes": 415000000000, "used_bytes": 579662584320, "removable": false, "file_system": "apfs", "io": { "read_bytes_per_sec": 16384, "written_bytes_per_sec": 559927 } }],
   "disk_io": { "read_bytes_per_sec": 16384, "written_bytes_per_sec": 559927 },
   "battery": { "charge_percent": 57.0, "state": "discharging", "on_mains": false, "time_to_empty_secs": 16140, "time_to_full_secs": null, "cycle_count": 36, "health_percent": 99.8 },
@@ -337,9 +344,11 @@ With more than one app named, the preview has a different shape: the same object
 ```
 
 - `battery` is `null` on a machine with no battery, and on Windows for now. `disk_io` and a disk's `io` are `null` when the system gives no counters. `temperatures` is empty when the machine reports no sensors.
+- `cpu.load_average` is `null` on Windows. `cpu.time` is `null` where the system does not give it (Windows) and on macOS until its first one-second measurement is in. `cpu.kinds` is empty on a machine with one kind of core; a kind's `core_indexes` point into `per_core_percent`, and are empty, with `usage_percent` `null`, when the system does not say which cores are which.
+- `gpus` and `fans` are empty when the system reports none. `fans` is always empty on macOS and Windows. Any field of a GPU can be `null`.
 - **A missing reading is `null` or absent, never `0`.** Do not turn `null` into zero, and do not report it as a fault: it means the system did not say.
 - `state` is `charging`, `discharging`, `full`, `not_charging` or `unknown`. The two times are the system's own estimates and are often `null`.
-- The battery is read at most every 30 seconds and temperatures every 5, so several lines of `--watch` in a row can carry the same reading. See [System status](commands/status.md#battery-temperatures-and-disk-activity).
+- The battery is read at most every 30 seconds; temperatures, GPUs, fans and, on macOS, the time split every 5. Several lines of `--watch` in a row can carry the same reading. See [System status](commands/status.md#battery-temperatures-disk-activity-processor-gpu-and-fans).
 
 `dkit status --json --watch` prints that same object again and again, each on one line (JSON Lines), every `--interval` seconds (default 2, at least 0.2), each line sent as soon as it is taken:
 

@@ -14,7 +14,10 @@ use ratatui::widgets::{Paragraph, Row, Sparkline, Table};
 use ratatui::{DefaultTerminal, Frame};
 
 use super::{ACCENT, bar, dim, fraction, hints, is_ctrl_c, level_color, panel};
-use crate::plain::status::{battery_facts, battery_wear, disk_io_text, temperature_facts};
+use crate::plain::status::{
+    battery_facts, battery_wear, core_kind_facts, cpu_time_facts, disk_io_text, fan_facts,
+    gpu_memory, temperature_facts, wrap_facts,
+};
 
 /// How many temperatures the processor panel has room to name.
 const TEMPERATURES_SHOWN: usize = 3;
@@ -124,18 +127,46 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     }
 }
 
+/// The lines under the processor's load, wrapped to `width` columns, each
+/// group only where the system gives what it shows.
+fn cpu_lines(snap: &Snapshot, width: u16) -> Vec<String> {
+    let mut sensors = temperature_facts(snap, TEMPERATURES_SHOWN);
+    sensors.extend(fan_facts(snap));
+    // One column is the space before each line.
+    let room = usize::from(width.saturating_sub(1));
+    [
+        cpu_time_facts(&snap.cpu),
+        core_kind_facts(&snap.cpu),
+        sensors,
+    ]
+    .iter()
+    .flat_map(|facts| wrap_facts(facts, room))
+    .collect()
+}
+
+/// Rows inside the processor and memory panels: room for every line they
+/// have, and for at least two rows of the load graph.
+fn gauge_rows(snap: &Snapshot, cpu_width: u16) -> u16 {
+    let cpu = 1 + cpu_lines(snap, cpu_width).len() + 2;
+    let memory = 3 + usize::from(snap.memory.swap_total_bytes > 0) + snap.gpus.len();
+    cpu.max(memory).max(5) as u16
+}
+
 pub fn draw(frame: &mut Frame, app: &App) {
     let snap = &app.snap;
     let disk_rows = snap.disks.len().clamp(1, 5) as u16;
+    let halves = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]);
+    // The processor panel's width decides how many lines its facts take.
+    let [cpu_probe, _] = halves.areas(Rect::new(0, 0, frame.area().width, 1));
+    let cpu_width = cpu_probe.width.saturating_sub(2);
     let [header, gauges, storage, processes, footer] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(7),
+        Constraint::Length(gauge_rows(snap, cpu_width) + 2),
         Constraint::Length(disk_rows + 2),
         Constraint::Min(4),
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    let halves = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]);
     let [cpu_area, memory_area] = halves.areas(gauges);
     let [disk_area, network_area] = halves.areas(storage);
 
@@ -198,17 +229,23 @@ fn draw_cpu(frame: &mut Frame, area: Rect, app: &App) {
     if inner.height == 0 {
         return;
     }
-    // A line for temperatures only on a machine that reports some.
-    let temperatures = temperature_facts(&app.snap, TEMPERATURES_SHOWN);
-    let [summary, sensors, history] = Layout::vertical([
+    // The time split, the kinds of core and the sensors each get a line
+    // only on a machine that reports them.
+    let details = cpu_lines(&app.snap, inner.width);
+    let [summary, lines, history] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(u16::from(!temperatures.is_empty())),
+        Constraint::Length(details.len() as u16),
         Constraint::Min(0),
     ])
     .areas(inner);
     frame.render_widget(
-        Paragraph::new(Line::from(dim(format!(" {}", temperatures.join(" · "))))),
-        sensors,
+        Paragraph::new(
+            details
+                .into_iter()
+                .map(|line| Line::from(dim(format!(" {line}"))))
+                .collect::<Vec<_>>(),
+        ),
+        lines,
     );
 
     let load = f64::from(cpu.usage_percent) / 100.0;
@@ -244,7 +281,11 @@ fn recent(history: &VecDeque<u64>, width: u16) -> Vec<u64> {
 
 fn draw_memory(frame: &mut Frame, area: Rect, snap: &Snapshot) {
     let memory = &snap.memory;
-    let block = panel("Memory");
+    let block = panel(if snap.gpus.is_empty() {
+        "Memory"
+    } else {
+        "Memory · GPU"
+    });
     let inner = block.inner(area);
     let width = bar_width(inner, 36);
 
@@ -264,6 +305,26 @@ fn draw_memory(frame: &mut Frame, area: Rect, snap: &Snapshot) {
             memory.swap_used_bytes,
             memory.swap_total_bytes,
         ));
+    }
+    for gpu in &snap.gpus {
+        let in_use = gpu_memory(gpu).unwrap_or_default();
+        lines.push(match gpu.usage_percent {
+            Some(load) => {
+                let load = f64::from(load) / 100.0;
+                let [filled, empty] = bar(load, width, level_color(load));
+                Line::from(vec![
+                    dim(" GPU  "),
+                    filled,
+                    empty,
+                    Span::styled(
+                        format!(" {:>5.1}%", load * 100.0),
+                        Style::new().add_modifier(Modifier::BOLD),
+                    ),
+                    dim(format!("  {in_use}")),
+                ])
+            }
+            None => Line::from(dim(format!(" GPU  {in_use}"))),
+        });
     }
     lines.push(Line::default());
     lines.push(Line::from(dim(format!(
@@ -438,12 +499,21 @@ mod tests {
     fn readings_show_only_when_the_system_gives_them() {
         use deskit_core::status::{Battery, BatteryState, DiskIo};
 
-        use crate::plain::status::tests::{bare, battery, reading};
+        use crate::plain::status::tests::{bare, battery, reading, with_processor_readings};
 
         let mut app = App::new().unwrap();
         app.snap = bare();
         let without = render_to_string(110, 34, |frame| draw(frame, &app));
-        for absent in ["battery", "°C", "read "] {
+        for absent in [
+            "battery",
+            "°C",
+            "read ",
+            "load average",
+            "user ",
+            "GPU",
+            "rpm",
+            "performance",
+        ] {
             assert!(!without.contains(absent), "{absent:?} in:\n{without}");
         }
 
@@ -477,6 +547,41 @@ mod tests {
         }
         for (w, h) in [(1, 1), (10, 3), (30, 8), (200, 12), (40, 60), (80, 24)] {
             render_to_string(w, h, |frame| draw(frame, &app));
+        }
+
+        app.snap = with_processor_readings(app.snap.clone());
+        app.snap.fans = vec![deskit_core::status::Fan {
+            label: "thinkpad fan1".into(),
+            rpm: 2105,
+        }];
+        let screen = render_to_string(110, 34, |frame| draw(frame, &app));
+        for expected in [
+            "│ user 47% · system 6% · idle 47%",
+            "│ load average 3.18 3.83 3.39",
+            "│ 2 performance cores at 10%",
+            "│ 2 efficiency cores at 15%",
+            "│ PMU tdie6 38°C · NAND CH0 temp 35°C",
+            "│ thinkpad fan1 2105 rpm",
+            "Memory · GPU",
+            "99.0%  2.0 GB in use",
+            "12.5%",
+            "Processes",
+        ] {
+            assert!(
+                screen.contains(expected),
+                "missing {expected:?} in:\n{screen}"
+            );
+        }
+        for (w, h) in [(1, 1), (10, 3), (30, 8), (200, 12), (40, 60), (80, 24)] {
+            render_to_string(w, h, |frame| draw(frame, &app));
+        }
+        // Everything still has its place on an ordinary terminal.
+        let small = render_to_string(80, 24, |frame| draw(frame, &app));
+        for expected in ["CPU", "Memory · GPU", "Disks", "Processes", "quit"] {
+            assert!(
+                small.contains(expected),
+                "missing {expected:?} in:\n{small}"
+            );
         }
     }
 

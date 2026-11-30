@@ -1,0 +1,168 @@
++-o cpu0@0  <class IOPlatformDevice, id 0x1000002f0, registered, matched, active, busy 0 (0 ms), retain 8>
+    {
+      "cluster-type" = <"E">
+      "cpu-id" = <00000000>
+      "logical-cluster-id" = 0
+      "compatible" = <"apple,sawtooth","ARM,v8">
+      "name" = <"cpu0">
+      "cluster-id" = <00000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 0
+    }
++-o cpu1@1  <class IOPlatformDevice, id 0x1000002f1, registered, matched, active, busy 0 (3 ms), retain 8>
+    {
+      "cluster-type" = <"E">
+      "cpu-id" = <01000000>
+      "logical-cluster-id" = 0
+      "compatible" = <"apple,sawtooth","ARM,v8">
+      "name" = <"cpu1">
+      "cluster-id" = <00000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 1
+    }
++-o cpu2@2  <class IOPlatformDevice, id 0x1000002f3, registered, matched, active, busy 0 (11 ms), retain 8>
+    {
+      "cluster-type" = <"E">
+      "cpu-id" = <02000000>
+      "logical-cluster-id" = 0
+      "compatible" = <"apple,sawtooth","ARM,v8">
+      "name" = <"cpu2">
+      "cluster-id" = <00000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 2
+    }
++-o cpu3@3  <class IOPlatformDevice, id 0x1000002f4, registered, matched, active, busy 0 (11 ms), retain 8>
+    {
+      "cluster-type" = <"E">
+      "cpu-id" = <03000000>
+      "logical-cluster-id" = 0
+      "compatible" = <"apple,sawtooth","ARM,v8">
+      "name" = <"cpu3">
+      "cluster-id" = <00000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 3
+    }
++-o cpu4@100  <class IOPlatformDevice, id 0x1000002f5, registered, matched, active, busy 0 (1 ms), retain 8>
+    {
+      "logical-cluster-id" = 1
+      "state" = <"running">
+      "logical-cpu-id" = 4
+      "cluster-id" = <01000000>
+      "cpu-id" = <04000000>
+      "name" = <"cpu4">
+      "cluster-type" = <"P">
+      "device_type" = <"cpu">
+      "compatible" = <"apple,everest","ARM,v8">
+    }
++-o cpu5@101  <class IOPlatformDevice, id 0x1000002f6, registered, matched, active, busy 0 (3 ms), retain 8>
+    {
+      "cluster-type" = <"P">
+      "cpu-id" = <05000000>
+      "logical-cluster-id" = 1
+      "compatible" = <"apple,everest","ARM,v8">
+      "name" = <"cpu5">
+      "cluster-id" = <01000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 5
+    }
++-o cpu6@102  <class IOPlatformDevice, id 0x1000002f7, registered, matched, active, busy 0 (3 ms), retain 8>
+    {
+      "cluster-type" = <"P">
+      "cpu-id" = <06000000>
+      "logical-cluster-id" = 1
+      "compatible" = <"apple,everest","ARM,v8">
+      "name" = <"cpu6">
+      "cluster-id" = <01000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 6
+    }
++-o cpu7@103  <class IOPlatformDevice, id 0x1000002f8, registered, matched, active, busy 0 (3 ms), retain 8>
+    {
+      "cluster-type" = <"P">
+      "cpu-id" = <07000000>
+      "logical-cluster-id" = 1
+      "compatible" = <"apple,everest","ARM,v8">
+      "name" = <"cpu7">
+      "cluster-id" = <01000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 7
+    }
++-o cpu8@104  <class IOPlatformDevice, id 0x1000002f9, registered, matched, active, busy 0 (1 ms), retain 8>
+    {
+      "cluster-type" = <"P">
+      "cpu-id" = <08000000>
+      "logical-cluster-id" = 1
+      "compatible" = <"apple,everest","ARM,v8">
+      "name" = <"cpu8">
+      "cluster-id" = <01000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 8
+    }
++-o cpu10@200  <class IOPlatformDevice, id 0x1000002fa, registered, matched, active, busy 0 (3 ms), retain 8>
+    {
+      "cluster-type" = <"P">
+      "cpu-id" = <0a000000>
+      "logical-cluster-id" = 2
+      "compatible" = <"apple,everest","ARM,v8">
+      "name" = <"cpu10">
+      "cluster-id" = <02000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 9
+    }
++-o cpu11@201  <class IOPlatformDevice, id 0x1000002fb, registered, matched, active, busy 0 (3 ms), retain 8>
+    {
+      "cluster-type" = <"P">
+      "cpu-id" = <0b000000>
+      "logical-cluster-id" = 2
+      "compatible" = <"apple,everest","ARM,v8">
+      "name" = <"cpu11">
+      "cluster-id" = <02000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 10
+    }
++-o cpu12@202  <class IOPlatformDevice, id 0x1000002fc, registered, matched, active, busy 0 (3 ms), retain 8>
+    {
+      "cluster-type" = <"P">
+      "cpu-id" = <0c000000>
+      "logical-cluster-id" = 2
+      "compatible" = <"apple,everest","ARM,v8">
+      "name" = <"cpu12">
+      "cluster-id" = <02000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 11
+    }
++-o cpu13@203  <class IOPlatformDevice, id 0x1000002fd, registered, matched, active, busy 0 (10 ms), retain 8>
+    {
+      "cluster-type" = <"P">
+      "cpu-id" = <0d000000>
+      "logical-cluster-id" = 2
+      "compatible" = <"apple,everest","ARM,v8">
+      "name" = <"cpu13">
+      "cluster-id" = <02000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 12
+    }
++-o cpu14@204  <class IOPlatformDevice, id 0x1000002fe, registered, matched, active, busy 0 (10 ms), retain 8>
+    {
+      "cluster-type" = <"P">
+      "cpu-id" = <0e000000>
+      "logical-cluster-id" = 2
+      "compatible" = <"apple,everest","ARM,v8">
+      "name" = <"cpu14">
+      "cluster-id" = <02000000>
+      "state" = <"waiting">
+      "device_type" = <"cpu">
+      "logical-cpu-id" = 13
+    }

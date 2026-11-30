@@ -1,13 +1,18 @@
 //! System health: one-off snapshots and continuous sampling.
 //!
 //! A reading the system does not give is left out, never filled in: the
-//! battery, the temperatures and the disk activity are each absent on a
-//! machine that does not report them.
+//! battery, the temperatures, the disk activity, the load average, the
+//! processor's time split and kinds of core, the GPUs and the fans are each
+//! absent on a machine that does not report them.
 
 mod battery;
+mod cpu;
+mod fans;
+mod gpu;
 
 use std::cmp::Ordering;
 use std::ops::ControlFlow;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -16,6 +21,9 @@ use sysinfo::{
 };
 
 pub use self::battery::{Battery, BatteryState};
+pub use self::cpu::{CoreKind, CpuTime, LoadAverage};
+pub use self::fans::Fan;
+pub use self::gpu::Gpu;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,6 +42,11 @@ pub struct Snapshot {
     /// Every temperature the machine reports, under the name the system
     /// gives the sensor. Empty when it reports none.
     pub temperatures: Vec<Temperature>,
+    /// Every GPU the system reports something about. Empty when it reports
+    /// none.
+    pub gpus: Vec<Gpu>,
+    /// Every fan whose speed the system gives. Empty when it gives none.
+    pub fans: Vec<Fan>,
     pub process_count: usize,
     pub top_processes: Vec<Process>,
 }
@@ -69,6 +82,16 @@ pub struct Cpu {
     /// Average load across all cores, 0–100.
     pub usage_percent: f32,
     pub per_core_percent: Vec<f32>,
+    /// Over the last 1, 5 and 15 minutes. `None` where the system keeps no
+    /// load average.
+    pub load_average: Option<LoadAverage>,
+    /// How the processor's time divided between programs, the system and
+    /// idling. `None` where the system does not say.
+    pub time: Option<CpuTime>,
+    /// On a machine with more than one kind of core, each kind with its
+    /// count and, where the system says which cores they are, their load.
+    /// Empty otherwise.
+    pub kinds: Vec<CoreKind>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -129,6 +152,9 @@ pub struct Monitor {
     networks: Networks,
     disks: Disks,
     last_sample: Instant,
+    /// The processor's time counters at the last sample, where the system
+    /// lets them be read without starting a tool (Linux).
+    ticks: Option<cpu::Ticks>,
     slow: Slow,
 }
 
@@ -140,6 +166,84 @@ struct Slow {
     sensors: Option<Components>,
     temperatures: Vec<Temperature>,
     temperatures_read: Option<Instant>,
+    /// Each `None` on a system it is never read from, so nothing is started
+    /// there only to come back empty.
+    gpus: Option<Background<Vec<Gpu>>>,
+    fans: Option<Background<Vec<Fan>>>,
+    cpu_time: Option<Background<Option<CpuTime>>>,
+    kinds: Option<Background<Vec<cpu::Kind>>>,
+}
+
+/// A reading taken on a thread of its own, so that a tool that is slow or
+/// stuck never holds up a sample: the sample takes whatever has arrived and
+/// moves on. A tool that does not answer is stopped after the time limit
+/// every tool has, and its reading is then absent.
+struct Background<T> {
+    read: fn() -> T,
+    /// `None` for a reading taken once.
+    every: Option<Duration>,
+    value: T,
+    arrived: bool,
+    started: Option<Instant>,
+    waiting: Option<mpsc::Receiver<T>>,
+}
+
+impl<T: Send + 'static> Background<T> {
+    /// Starts the first reading at once.
+    fn start(read: fn() -> T, every: Option<Duration>, empty: T) -> Self {
+        let mut background = Self {
+            read,
+            every,
+            value: empty,
+            arrived: false,
+            started: None,
+            waiting: None,
+        };
+        background.begin();
+        background
+    }
+
+    fn begin(&mut self) {
+        let (sender, receiver) = mpsc::channel();
+        let read = self.read;
+        let thread = std::thread::Builder::new()
+            .name("deskit-reading".into())
+            .spawn(move || {
+                // Nobody is left to tell once the monitor has gone.
+                let _ = sender.send(read());
+            });
+        // A thread that cannot be started leaves the reading as it was,
+        // and the next is tried when it is due.
+        self.waiting = thread.is_ok().then_some(receiver);
+        self.started = Some(Instant::now());
+    }
+
+    /// Takes a reading that has arrived, waiting up to `wait` for one under
+    /// way, and starts the next when it is due.
+    fn poll(&mut self, wait: Duration) {
+        if let Some(waiting) = &self.waiting {
+            match waiting.recv_timeout(wait) {
+                Ok(value) => {
+                    self.value = value;
+                    self.arrived = true;
+                    self.waiting = None;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => self.waiting = None,
+            }
+        }
+        let again = self.every.is_some_and(|every| due(self.started, every));
+        if self.waiting.is_none() && again {
+            self.begin();
+        }
+    }
+
+    /// Waits until `deadline` for the first reading, if it has not come.
+    fn settle(&mut self, deadline: Instant) {
+        if !self.arrived {
+            self.poll(deadline.saturating_duration_since(Instant::now()));
+        }
+    }
 }
 
 /// How long a battery reading is kept. On macOS each one starts two of the
@@ -153,12 +257,86 @@ const BATTERY_EVERY: Duration = Duration::from_secs(30);
 /// and a temperature a few seconds old is still the temperature.
 const TEMPERATURES_EVERY: Duration = Duration::from_secs(5);
 
+/// How often the GPUs are read. On macOS each reading starts `ioreg`, about
+/// 20 ms of a core, which once a second would cost about as much as the
+/// rest of a sample; every 5 seconds it is under half a percent of one
+/// core. GPU load moves quickly, so this is a recent figure rather than
+/// this second's.
+const GPUS_EVERY: Duration = Duration::from_secs(5);
+
+/// How often the fans are read (Linux). Some sensor chips answer slowly,
+/// and a fan's speed changes over seconds, as a temperature does.
+const FANS_EVERY: Duration = Duration::from_secs(5);
+
+/// How often the processor's time split is measured on macOS. Each
+/// measurement is `iostat` watching for one second, so a new one starts at
+/// most every 5 seconds and its figures describe the second before it
+/// arrived.
+const CPU_TIME_EVERY: Duration = Duration::from_secs(5);
+
+/// How long the one-off [`snapshot`] waits for readings taken by a tool
+/// that have not come yet. On macOS the time split takes a second to
+/// measure; the others answer within a few hundredths. One that has not
+/// answered by then is left out of the report rather than holding it up.
+const FIRST_READING_WAIT: Duration = Duration::from_secs(2);
+
 fn due(read: Option<Instant>, every: Duration) -> bool {
     read.is_none_or(|read| read.elapsed() >= every)
 }
 
 impl Slow {
+    fn new() -> Self {
+        let mac = cfg!(target_os = "macos");
+        let linux = cfg!(target_os = "linux");
+        Self {
+            battery: None,
+            battery_read: None,
+            // A machine whose sensors cannot be opened still has
+            // everything else to report.
+            sensors: Components::new().ok(),
+            temperatures: Vec::new(),
+            temperatures_read: None,
+            gpus: (mac || linux)
+                .then(|| Background::start(gpu::read, Some(GPUS_EVERY), Vec::new())),
+            fans: linux.then(|| Background::start(fans::read, Some(FANS_EVERY), Vec::new())),
+            cpu_time: mac
+                .then(|| Background::start(cpu::read_time_with_iostat, Some(CPU_TIME_EVERY), None)),
+            // They do not change while the machine runs.
+            kinds: (mac || linux).then(|| Background::start(cpu::read_kinds, None, Vec::new())),
+        }
+    }
+
+    /// Waits a little for readings that have not come in yet, for a report
+    /// taken once.
+    fn settle(&mut self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        if let Some(gpus) = &mut self.gpus {
+            gpus.settle(deadline);
+        }
+        if let Some(fans) = &mut self.fans {
+            fans.settle(deadline);
+        }
+        if let Some(time) = &mut self.cpu_time {
+            time.settle(deadline);
+        }
+        if let Some(kinds) = &mut self.kinds {
+            kinds.settle(deadline);
+        }
+    }
+
     fn refresh(&mut self) {
+        if let Some(gpus) = &mut self.gpus {
+            gpus.poll(Duration::ZERO);
+        }
+        if let Some(fans) = &mut self.fans {
+            fans.poll(Duration::ZERO);
+        }
+        if let Some(time) = &mut self.cpu_time {
+            time.poll(Duration::ZERO);
+        }
+        if let Some(kinds) = &mut self.kinds {
+            kinds.poll(Duration::ZERO);
+        }
         if due(self.battery_read, BATTERY_EVERY) {
             self.battery = battery::read();
             self.battery_read = Some(Instant::now());
@@ -288,20 +466,16 @@ impl Monitor {
     /// The first [`sample`](Self::sample) should be taken at least
     /// [`MIN_SAMPLE_INTERVAL`] after this returns, otherwise CPU load reads as zero.
     pub fn new() -> Result<Self> {
+        // First, so that the readings taken by the system's tools run while
+        // the rest is opened, which takes most of half a second.
+        let slow = Slow::new();
         Ok(Self {
             sys: System::new_all()?,
             networks: Networks::new_with_refreshed_list()?,
             disks: Disks::new_with_refreshed_list()?,
             last_sample: Instant::now(),
-            slow: Slow {
-                battery: None,
-                battery_read: None,
-                // A machine whose sensors cannot be opened still has
-                // everything else to report.
-                sensors: Components::new().ok(),
-                temperatures: Vec::new(),
-                temperatures_read: None,
-            },
+            ticks: cpu::read_ticks(),
+            slow,
         })
     }
 
@@ -318,7 +492,27 @@ impl Monitor {
 
         let per_sec = |bytes: u64| (bytes as f64 / elapsed) as u64;
 
+        let time = if cfg!(target_os = "linux") {
+            let ticks = cpu::read_ticks();
+            let time = self
+                .ticks
+                .zip(ticks)
+                .and_then(|(before, after)| cpu::split(before, after));
+            self.ticks = ticks;
+            time
+        } else {
+            self.slow.cpu_time.as_ref().and_then(|time| time.value)
+        };
         let cpus = self.sys.cpus();
+        let per_core_percent: Vec<f32> = cpus.iter().map(|c| c.usage()).collect();
+        let kinds = match &self.slow.kinds {
+            Some(kinds) => cpu::kinds(
+                &kinds.value,
+                &cpu::core_ids(cpus.iter().map(|c| c.name())),
+                &per_core_percent,
+            ),
+            None => Vec::new(),
+        };
         let cpu = Cpu {
             brand: cpus
                 .first()
@@ -326,7 +520,10 @@ impl Monitor {
                 .unwrap_or_default(),
             cores: cpus.len(),
             usage_percent: self.sys.global_cpu_usage(),
-            per_core_percent: cpus.iter().map(|c| c.usage()).collect(),
+            per_core_percent,
+            load_average: cpu::load_average(),
+            time,
+            kinds,
         };
 
         let memory = Memory {
@@ -425,6 +622,18 @@ impl Monitor {
             networks,
             battery: self.slow.battery.clone(),
             temperatures: self.slow.temperatures.clone(),
+            gpus: self
+                .slow
+                .gpus
+                .as_ref()
+                .map(|gpus| gpus.value.clone())
+                .unwrap_or_default(),
+            fans: self
+                .slow
+                .fans
+                .as_ref()
+                .map(|fans| fans.value.clone())
+                .unwrap_or_default(),
             process_count,
             top_processes: processes,
         }
@@ -435,10 +644,13 @@ impl Monitor {
 pub const MIN_SAMPLE_INTERVAL: std::time::Duration = MINIMUM_CPU_UPDATE_INTERVAL;
 
 /// Collects a single snapshot. Blocks for a fraction of a second because CPU
-/// load and network speed are measured as a change between two samples.
+/// load and network speed are measured as a change between two samples,
+/// and on macOS for about a second, while `iostat` measures how the
+/// processor's time divides.
 pub fn snapshot(top_processes: usize) -> Result<Snapshot> {
     let mut monitor = Monitor::new()?;
     std::thread::sleep(MIN_SAMPLE_INTERVAL);
+    monitor.slow.settle(FIRST_READING_WAIT);
     Ok(monitor.sample(top_processes, ProcessSort::Cpu))
 }
 
@@ -568,11 +780,38 @@ mod tests {
         for reading in &snap.temperatures {
             assert!(reading.celsius.is_finite() && !reading.label.is_empty());
         }
+        if let Some(load) = &snap.cpu.load_average {
+            assert!(
+                [load.one, load.five, load.fifteen]
+                    .iter()
+                    .all(|l| *l >= 0.0)
+            );
+        }
+        if let Some(time) = &snap.cpu.time {
+            for share in [time.user_percent, time.system_percent, time.idle_percent] {
+                assert!((0.0..=100.0).contains(&share), "{time:?}");
+            }
+        }
+        for kind in &snap.cpu.kinds {
+            assert!(kind.cores > 0 && !kind.name.is_empty());
+            assert_eq!(kind.usage_percent.is_some(), !kind.core_indexes.is_empty());
+            assert!(kind.core_indexes.iter().all(|at| *at < snap.cpu.cores));
+        }
+        for gpu in &snap.gpus {
+            assert!(
+                gpu.usage_percent
+                    .is_none_or(|load| (0.0..=100.0).contains(&load))
+            );
+        }
         let json = serde_json::to_value(&snap).unwrap();
-        for key in ["battery", "temperatures", "disk_io"] {
+        for key in ["battery", "temperatures", "disk_io", "gpus", "fans"] {
             assert!(json.get(key).is_some(), "{key} is missing from the shape");
         }
+        for key in ["load_average", "time", "kinds"] {
+            assert!(json["cpu"].get(key).is_some(), "cpu.{key} is missing");
+        }
         assert!(json["temperatures"].is_array());
+        assert!(json["gpus"].is_array() && json["fans"].is_array());
         assert!(
             json["disks"]
                 .as_array()
@@ -599,6 +838,55 @@ mod tests {
         monitor.sample(1, ProcessSort::Cpu);
         monitor.sample(1, ProcessSort::Cpu);
         assert_eq!(monitor.slow.battery_read, read);
+    }
+
+    #[test]
+    fn a_reading_on_its_own_thread_never_holds_up_a_sample() {
+        // Slow enough that a sample which waited for it would show it.
+        fn slow() -> u32 {
+            std::thread::sleep(Duration::from_millis(300));
+            7
+        }
+        let mut background = Background::start(slow, Some(Duration::from_secs(60)), 0);
+        background.poll(Duration::ZERO);
+        assert_eq!((background.value, background.arrived), (0, false));
+        assert!(background.waiting.is_some());
+        // A report taken once waits for it, up to a limit.
+        background.settle(Instant::now() + Duration::from_secs(30));
+        assert_eq!((background.value, background.arrived), (7, true));
+        // Not due again for a minute, so nothing new is started.
+        background.poll(Duration::ZERO);
+        assert!(background.waiting.is_none());
+
+        // Due at once: a new reading starts while the last value is kept.
+        fn quick() -> u32 {
+            3
+        }
+        let mut again = Background::start(quick, Some(Duration::ZERO), 0);
+        again.settle(Instant::now() + Duration::from_secs(30));
+        assert_eq!(again.value, 3);
+        again.poll(Duration::ZERO);
+        assert!(again.waiting.is_some());
+        assert_eq!(again.value, 3);
+
+        // Read once: never started a second time.
+        let mut once = Background::start(quick, None, 0);
+        once.settle(Instant::now() + Duration::from_secs(30));
+        let started = once.started;
+        once.poll(Duration::ZERO);
+        once.poll(Duration::ZERO);
+        assert!(once.waiting.is_none());
+        assert_eq!(once.started, started);
+        // A settle that has run out of time does not wait.
+        let mut late = Background::start(slow, None, 0);
+        late.settle(Instant::now());
+        assert!(!late.arrived);
+
+        // Tools are slow next to a sample, so none is due every second.
+        for every in [GPUS_EVERY, FANS_EVERY, CPU_TIME_EVERY] {
+            assert!(every >= Duration::from_secs(2));
+        }
+        assert!(FIRST_READING_WAIT > Duration::from_secs(1));
     }
 
     fn reading(label: &str, celsius: f32) -> Temperature {

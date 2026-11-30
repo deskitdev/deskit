@@ -61,7 +61,11 @@ crates/core          deskit-core: all logic. No UI, no printing.
     ├── install.rs   how this copy of dkit got here: on its own, Homebrew, cargo, a build
     ├── status.rs    system monitoring: snapshots, sampling, temperatures, disk activity
     ├── status/
-    │   └── battery.rs   the battery, from pmset and ioreg (macOS) or /sys (Linux)
+    │   ├── battery.rs   the battery, from pmset and ioreg (macOS) or /sys (Linux)
+    │   ├── cpu.rs       load average, time split (iostat or /proc/stat), kinds of core
+    │   ├── gpu.rs       GPU load and memory, from ioreg (macOS) or amdgpu's files (Linux)
+    │   ├── fans.rs      fan speeds from hwmon (Linux); none on macOS
+    │   └── fixtures/    what this Mac's tools printed, for the parsers' tests
     ├── program.rs   runs one of the system's own tools, with a time limit
     ├── plist.rs     reads property lists through plutil
     ├── doctor/      a read-only report of things worth knowing
@@ -127,7 +131,7 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 - **Every result type derives `Serialize`**, and every command supports `--json`.
 - **Rendering is pure.** Text reports return a `String`; interactive screens draw from state. Both are tested without a terminal (`Style::plain()`, ratatui's `TestBackend`).
 - **A reading the system does not give is absent.** In `status`, an optional field is `None` or an empty list, never zero and never worked out from other figures. Report what the system states and pass no verdict on it.
-- **Anything that starts a system program is not done per sample.** The dashboard samples every second; such a reading is kept and refreshed at a slow pace, with the reason for the pace next to it.
+- **Anything that starts a system program is not done per sample.** The dashboard samples every second; such a reading is kept and refreshed at a slow pace, with the reason for the pace next to it. A new one runs on its own thread (`Background` in `status.rs`), so a slow tool never holds up a sample.
 - **What analyze marks comes from the commands themselves.** `analyze::Marker` asks `clean::Coverage` and `purge::covering`, which are built from the planner's own patterns, guard, kinds and proof. Never give it a list of its own, and never word a mark as a promise that something would be removed.
 - **Environment and time are passed in.** Use `Env` instead of reading the home folder directly, and take `now: SystemTime` wherever age matters, so behaviour is testable.
 - **Anything that changes files needs a go-ahead** outside a terminal (`--yes`), supports a preview, and reports exactly what it left alone and why.
@@ -153,6 +157,7 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 - **Raw terminal captures split words**, because only changed cells are redrawn. Assert on `TestBackend` output instead.
 - **A pseudo-terminal from `script` starts at size 0×0.** Set one first: `script -q out sh -c "stty rows 30 cols 110; exec dkit status"`.
 - **Sensors answer when they have nothing to say.** On a Mac, switched-off temperature sensors report about -9199 °C, and every volume of one disk reports that disk's read and write counters. `status.rs` filters the first and counts the second once.
+- **A tool's first figures are not always now.** `iostat` prints the time since startup on its first line; only a later line is a measurement. In the device tree a processor's entry name (`cpu10@200`) is not its number: `logical-cpu-id` is. A Mac GPU's `Alloc system memory` counts everything set aside for it; `In use system memory` only what running work holds. Check which one a figure is by loading the machine and watching.
 - **A `mut`, import or variable needed on one system only breaks the others,** since CI builds Windows with warnings as errors. Prefer `cfg!(...)` in an `if`, which compiles every branch everywhere, to a `#[cfg(...)]` block.
 - **macOS**: `~/.Trash` cannot be read without Full Disk Access, and `/` and `/System/Volumes/Data` are the same disk.
 

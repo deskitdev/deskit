@@ -54,7 +54,7 @@ Without `--json` or `--plain`, some commands open a full-screen view when run in
 
 `dkit status --json --watch` prints one JSON object per line, each with the same fields as `dkit status --json`, every 2 seconds unless `--interval` says otherwise. Always give it `--count`: without one it runs until it is stopped, and you would wait on it for good. `--watch` needs `--json`.
 
-`dkit status --json` leaves out what the system does not report: `battery` is `null` on a machine without one (and on Windows for now), `disk_io` can be `null`, and `temperatures` can be empty. Say the reading is not available; never report it as zero. These are readings, so pass them on as they are and do not grade the machine's health from them. Sensor names in `temperatures` are the system's own.
+`dkit status --json` leaves out what the system does not report: `battery` is `null` on a machine without one (and on Windows for now), `disk_io`, `cpu.load_average` and `cpu.time` can be `null`, and `temperatures`, `gpus`, `fans` and `cpu.kinds` can be empty (`fans` always is on macOS). Say the reading is not available; never report it as zero. These are readings, so pass them on as they are and do not grade the machine's health from them. Sensor names in `temperatures` are the system's own.
 
 `dkit analyze --json` marks an entry that a cleanup command covers with `covered_by`: `command` is `clean` or `purge`, `id` is the rule or kind, and `on_by_default` is `false` for a cleanup rule that only runs when named. A mark is a pointer, not a result. It does not mean the entry would be removed: follow it with the matching preview and go by what that lists.
 

@@ -27,7 +27,7 @@
 - **Uninstall**: an app, or several at once, together with what they left behind (macOS).
 - **Installers**: disk images and packages left in Downloads and on the Desktop after you installed what was in them.
 - **Analyze**: what is using disk space, folder by folder, with sizes filling in live, and a mark on what clean or purge covers.
-- **Status**: live CPU, memory, disks, network and the busiest processes, with battery, temperatures and disk activity where the system reports them.
+- **Status**: live CPU, memory, disks, network and the busiest processes, with battery, temperatures, disk activity, load average, load per kind of core, GPU and fans where the system reports them.
 - **Doctor**: a short report of things worth knowing, such as a nearly full disk or a startup item whose program is gone. It only reports.
 - **Undo**: anything that costs time or bandwidth to get back is held for 7 days, not deleted.
 - **AI assistants**: a built-in MCP server and plugins for Claude Code, Codex and Gemini CLI. Ask in your own words; anything you could miss stays held.

@@ -51,7 +51,7 @@ Updating and removing Deskit are the person's to do: `dkit update` and `dkit rem
 - [undo, history and release](docs/commands/undo.md): put items back, see past runs, free held space
 - [keep](docs/commands/keep.md): the user's list of what must never be removed
 - [analyze](docs/commands/analyze.md): what is using disk space, folder by folder; marks the entries a cleanup rule or purge kind covers, which is a pointer to that command's preview and not a promise of removal
-- [status](docs/commands/status.md): CPU, memory, disks and their activity, network, battery, temperatures and processes; a reading the system does not give is absent, never zero; `--watch` with `--json` streams snapshots
+- [status](docs/commands/status.md): CPU (with load average, time split and kinds of core), memory, GPUs, disks and their activity, network, battery, temperatures, fans and processes; a reading the system does not give is absent, never zero; `--watch` with `--json` streams snapshots
 - [completion](docs/commands/completion.md): prints a tab-completion script for bash, zsh, fish, PowerShell or elvish; writes nothing
 - [update](docs/commands/update.md): replaces a `dkit` that the install script put in place with the latest release, after checking its checksum; the only command that uses the network
 - [remove](docs/commands/remove.md): removes Deskit itself, held files included; shows the list first

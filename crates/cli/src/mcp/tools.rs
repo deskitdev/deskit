@@ -133,11 +133,14 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "status",
         title: "System status",
-        description: "CPU load, memory, disks and how busy they are, network speed, battery, \
-                      temperatures and the busiest processes right now. Read-only. `battery` \
-                      and `disk_io` are null and `temperatures` is empty when the system does \
-                      not report them: say the reading is not available, never that it is zero. \
-                      They are readings, not a verdict on the machine's health.",
+        description: "CPU load with the load average, how processor time divides between \
+                      programs and the system, and the load on each kind of core; memory, GPUs, \
+                      disks and how busy they are, network speed, battery, temperatures, fans \
+                      and the busiest processes right now. Read-only. `battery`, `disk_io`, \
+                      `cpu.load_average` and `cpu.time` are null, and `temperatures`, `gpus`, \
+                      `fans` and `cpu.kinds` are empty, when the system does not report them: \
+                      say the reading is not available, never that it is zero. They are \
+                      readings, not a verdict on the machine's health.",
         properties: r#"{"top":{"type":"integer","minimum":0,"maximum":50,
             "description":"How many processes to list. Default 5."}}"#,
         required: &[],

@@ -62,7 +62,7 @@ There are two parts, and they are updated separately.
 
 | Part | How | When |
 |---|---|---|
-| `dkit` itself: the tools an assistant calls | `brew upgrade deskitdev/tap/deskit` for a copy from Homebrew, or [`dkit update`](commands/update.md) for one the install script put in place | Every release |
+| The program, `dkit`: the tools an assistant calls | `brew upgrade deskitdev/tap/deskit` for a copy from Homebrew, or [`dkit update`](commands/update.md) for one the install script put in place | Every release |
 | The plugin: the server command and the skill text | The two lines below | Only when a release changed the skill or the plugin's files |
 
 The assistant starts whichever `dkit` is on your `PATH`, so once `dkit` is updated a new session uses the new one. If you added the server alone, without a plugin, that is all there is to do.
@@ -82,7 +82,7 @@ Deskit does none of this by itself, and an assistant cannot do it for you: see [
 
 | Tool | What it does | Changes files |
 |---|---|---|
-| `status` | CPU, memory, disks and their activity, network, battery, temperatures, busiest processes | No |
+| `status` | CPU with load average, time split and kinds of core, memory, GPUs, disks and their activity, network, battery, temperatures, fans, busiest processes | No |
 | `doctor` | A few checks worth knowing about; reports only, fixes nothing | No |
 | `analyze` | What is using space in a folder, and which entries clean or purge covers | No |
 | `rules` | What Deskit can remove, and what each costs | No |
@@ -133,7 +133,7 @@ Everything an assistant does appears in `dkit history`, the same as what you do 
 - On macOS, the first time an assistant's program reads Downloads or Desktop for `installers_preview`, the system may ask you whether to allow it.
 - `uninstall_preview` takes one app. To remove several, the assistant previews and removes each in turn, which makes one run per app; `dkit uninstall <app> <app>` in a terminal makes one run for all of them.
 - An entry that `analyze` marks with `covered_by` is one a cleanup rule or a purge kind covers. That is where to look next, not a list of what would go: the assistant follows it with `clean_preview` or `purge_preview` and goes by that.
-- In `status`, a reading the system does not give (`battery`, `disk_io`, a disk's `io`) is `null`, and `temperatures` is empty. That means "not reported", not zero.
+- In `status`, a reading the system does not give (`battery`, `disk_io`, a disk's `io`, `cpu.load_average`, `cpu.time`) is `null`, and `temperatures`, `gpus`, `fans` and `cpu.kinds` are empty. That means "not reported", not zero.
 
 ## Assistants without MCP
 
