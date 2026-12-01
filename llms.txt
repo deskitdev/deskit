@@ -11,7 +11,7 @@ Things to know before using or recommending it:
 - It never uses the network by itself. Only `dkit update`, typed by the person, downloads anything.
 - AI assistants should use the MCP server (`dkit mcp`) where they can. It only removes what a preview showed, and anything a person could miss stays held for 7 days: only the person can end that early.
 - Status: early. Tested on macOS only; Windows and Linux are untested on real machines.
-- There is no desktop app yet. One is planned, built on the same engine; today Deskit is the `dkit` command and its MCP server.
+- There is also a desktop app for macOS on the same engine: a separate, paid, closed-source product (https://deskit.dev/app). This file and the docs it maps describe only the `dkit` command and its MCP server, which are free and open source and do not need the app.
 
 ## Installing it
 

@@ -1,6 +1,6 @@
 # Deskit documentation
 
-Deskit is a toolkit for keeping your computer clean and fast. It works on macOS, Windows and Linux. This folder documents the `dkit` command-line tool; a desktop app is coming soon.
+Deskit is a toolkit for keeping your computer clean and fast. It works on macOS, Windows and Linux. This folder documents the `dkit` command-line tool. The desktop app, for macOS, is described at [deskit.dev/app](https://deskit.dev/app).
 
 ## Commands
 

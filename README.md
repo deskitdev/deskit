@@ -1,7 +1,7 @@
 <div align="center">
   <h1><img src="assets/logo.svg" width="96" height="96" alt="Deskit logo"><br>Deskit</h1>
-  <p>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI, with a desktop app on the way.</p>
-  <p><a href="https://deskit.dev">Website</a> · <a href="https://deskit.dev/docs">Docs</a></p>
+  <p>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI, and a desktop app for macOS.</p>
+  <p><a href="https://deskit.dev">Website</a> · <a href="https://deskit.dev/docs">Docs</a> · <a href="https://deskit.dev/app">Desktop app</a></p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
     <img src="https://img.shields.io/badge/built%20with-Rust-orange?style=flat-square" alt="Built with Rust">
@@ -31,13 +31,17 @@
 - **Doctor**: a short report of things worth knowing, such as a nearly full disk or a startup item whose program is gone. It only reports.
 - **Undo**: anything that costs time or bandwidth to get back is held for 7 days, not deleted.
 - **AI assistants**: a built-in MCP server and plugins for Claude Code, Codex and Gemini CLI. Ask in your own words; anything you could miss stays held.
-- **Private**: no account, no telemetry. Everything runs on your machine, and the network is only used when you run `dkit update`.
+- **Private**: `dkit` has no account and no telemetry. Everything runs on your machine, and the network is only used when you run `dkit update`.
 
 > Early version. Tested on macOS only so far. The Windows and Linux code and rules exist and pass the tests, but have not been run on real machines.
 
-## Desktop app: coming soon
+## Desktop app
 
-A desktop app on the same engine is in the works: a live system monitor that sits in the menu bar or system tray (CPU, memory, disks, network at a glance), a visual disk explorer, and cleanup with the same review, hold and undo, a click away. Until it ships, Deskit is the `dkit` command and its server for AI assistants.
+The Deskit app puts the same engine in a window and the menu bar: a live system monitor (CPU, memory, disks, network at a glance), keep awake, and cleanup with the same review, hold and undo, a click away. It is out for Apple Silicon Macs running macOS 14 or later; Windows and Linux are to follow.
+
+The app is a separate, paid product and is not open source: a 7 day trial, then a one-time purchase, with a part of it free to keep using. It does not need `dkit` installed, and `dkit` does not need the app; used together they share one history and one keep list. Download, price and what it sends: [deskit.dev/app](https://deskit.dev/app), [pricing](https://deskit.dev/pricing), [privacy](https://deskit.dev/privacy).
+
+Everything in this repository, the `dkit` command and its server for AI assistants, is free and stays open source.
 
 ## Quick start
 

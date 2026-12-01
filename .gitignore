@@ -15,3 +15,6 @@ dist
 
 # Personal, machine-specific agent notes
 CLAUDE.local.md
+
+# Screenshots and logs the Playwright browser tool leaves behind
+.playwright-mcp/
