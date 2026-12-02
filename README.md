@@ -70,7 +70,7 @@ The script puts one file, `dkit`, in `~/.local/bin`, after checking the download
 Then:
 
 ```sh
-dkit                           # a menu of everything below
+dkit                           # a menu of the main commands
 dkit clean --dry-run           # what a clean would remove; changes nothing
 dkit clean                     # review the list, untick what stays, confirm
 dkit purge ~/code --dry-run    # build folders in old projects under ~/code

@@ -127,7 +127,7 @@ Everything an assistant does appears in `dkit history`, the same as what you do 
 ## Differences from the command line
 
 - A clean preview only measures the rules that are part of the plan. Rules that are off by default are named, with their cost, but not sized, so the preview takes seconds instead of minutes. Ask the assistant to include a rule to see its size.
-- Runs whose 7 days have passed are not released when an assistant cleans. That happens the next time you run `dkit clean` or `dkit purge` yourself.
+- Runs whose 7 days have passed are not released when an assistant cleans. That happens the next time you run `dkit clean`, `dkit purge`, `dkit installers` or `dkit uninstall` yourself.
 - Paths must be full paths or start with `~/`.
 - `purge_preview` without a folder uses your saved folders, as `dkit purge` does, but never the folder the server was started in: with nothing saved it asks for a folder instead. Its result says which it used.
 - On macOS, the first time an assistant's program reads Downloads or Desktop for `installers_preview`, the system may ask you whether to allow it.

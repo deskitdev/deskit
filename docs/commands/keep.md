@@ -31,7 +31,7 @@ A kept item shows up in a preview's count of things left alone. `--json` lists e
 
 The list is a text file, `keep.txt` in [Deskit's data folder](undo.md#where-things-are-held), with one full path per line. Lines starting with `#` are ignored. You can edit it by hand.
 
-If a line is not a full path (for example it starts with `~` or is relative), `dkit clean` and `dkit purge` stop with an error that names the line, instead of guessing. Cleaning something you asked to keep is worse than not cleaning at all.
+If a line is not a full path (for example it starts with `~` or is relative), `dkit clean`, `dkit purge`, `dkit installers` and `dkit uninstall` stop with an error that names the line, instead of guessing. Cleaning something you asked to keep is worse than not cleaning at all.
 
 Paths are stored as they really are on disk. If you add a path that goes through a symbolic link, the folder it points to is what gets listed.
 

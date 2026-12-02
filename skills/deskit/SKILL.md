@@ -151,7 +151,7 @@ A release, or a run that frees items at once, can report `left`: items that coul
 dkit keep add <path>... --json
 ```
 
-Nothing on the keep list, or inside a folder on it, is ever cleaned or purged. Use it when the person wants something left alone, then preview again to confirm it is gone from the plan.
+Nothing on the keep list, or inside a folder on it, is ever removed by clean, purge, installers or uninstall. Use it when the person wants something left alone, then preview again to confirm it is gone from the plan.
 
 ## What belongs to the person's own terminal
 

@@ -17,7 +17,7 @@ The folder is listed at once and its sizes fill in while the count runs, so the 
 | `←` or `backspace` | Go to the parent folder |
 | `f` or `tab` | Switch between folders and the largest files |
 | `r` | Count everything again |
-| `esc` | Stop a count that is running, keeping what it found |
+| `esc` | Stop a count that is running, keeping what it found. With no count running, quit |
 | `q` | Quit |
 
 A size followed by `+` is not final: more may be added to it. That is every unfinished folder while the count runs, and whatever was unfinished if you stopped it. `…` means nothing has been counted there yet.

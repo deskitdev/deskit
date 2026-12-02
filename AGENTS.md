@@ -57,6 +57,8 @@ crates/core          deskit-core: all logic. No UI, no printing.
 ├── rules/*.toml     cleanup rules, one file per OS
 └── src/
     ├── env.rs       Env: home, known locations, the keep list as loaded
+    ├── error.rs     Error: what core returns, with messages a user can act on
+    ├── format.rs    sizes as text, counted in 1000s or 1024s as the system's file manager does
     ├── cloud.rs     which folders a cloud service keeps in sync; purge and installers leave them
     ├── install.rs   how this copy of dkit got here: on its own, Homebrew, cargo, a build
     ├── status.rs    system monitoring: snapshots, sampling, temperatures, disk activity

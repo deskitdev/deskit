@@ -74,7 +74,7 @@ dkit release 20261128-153045    # one run
 
 Releasing deletes held items for good. It asks first, and outside a terminal it needs `--yes`.
 
-You rarely need it: runs older than 7 days are released automatically the next time you run `dkit clean` or `dkit purge`. Use it when you want the space back sooner.
+You rarely need it: runs older than 7 days are released automatically the next time you run `dkit clean`, `dkit purge`, `dkit installers` or `dkit uninstall`. Use it when you want the space back sooner.
 
 Some tools make what they download read-only: Go's module cache is folders nobody may write to. When a held folder cannot be deleted for that reason, its folders are made writable by you and it is deleted, as `go clean -modcache` does. The same goes for two other things you can lift on your own files: a file locked in the Finder (the `uchg` flag) and an access-control list (`chmod +a`). These are lifted only on files you own inside the held item, and only after deleting them has failed. Links inside are not followed, so nothing outside the held item changes.
 
@@ -117,5 +117,5 @@ The same folder holds your [keep list](keep.md) (`keep.txt`), your [saved purge 
 ## Known limits
 
 - An item on a different disk than your home folder cannot be moved aside yet. It is reported and left where it was.
-- `dkit history` does not yet say whether a run was a clean or a purge.
+- `dkit history` does not yet say which command made a run: a clean, a purge, installers or an uninstall.
 - There is no list to pick from in the terminal: you name the paths. `dkit history <run>` shows them.

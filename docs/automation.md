@@ -20,7 +20,7 @@ A skill is advice the agent is expected to follow. Unlike [`dkit mcp`](mcp.md), 
 
 1. **No interactive screen without a terminal.** When output is piped or redirected, or with `--plain` or `--json`, every command prints once and exits.
 2. **`--json` works on every command** and prints one JSON document on stdout.
-3. **Errors go to stderr** and the exit code is `1`. With `--json` the error is `{"error": "..."}`.
+3. **Errors go to stderr** and the exit code is `1`. With `--json` the error is `{"error": "..."}`. A command or option that does not exist exits with `2`, as does a bare `dkit` without a terminal, which prints the help.
 4. **Nothing that changes files runs without a go-ahead.** Outside a terminal, `dkit clean`, `dkit purge`, `dkit installers`, `dkit uninstall`, `dkit release`, `dkit update` and `dkit remove` refuse unless `--yes` is given.
 5. **Colour is off when piped.** `NO_COLOR=1` forces it off, `FORCE_COLOR=1` forces it on.
 6. **The network is used by `dkit update` and by nothing else.** No command checks for updates by itself.
@@ -51,7 +51,7 @@ dkit purge folders --json
 dkit remove --dry-run --json
 ```
 
-`dkit update --check --json` changes nothing either, but it downloads the latest release to read its version. It is the one reading command that uses the network.
+`dkit update --check --json` changes nothing either, but it fetches the latest release's `version.txt` to read its version; it downloads no program. It is the one reading command that uses the network.
 
 ## Changing things
 
@@ -152,6 +152,7 @@ Only use `--release` or `dkit release` when the person asks for the space to be 
   "held_bytes": 6657199309,
   "held_count": 25,
   "failed": [{ "path": "/Users/sam/Library/Caches/Busy", "reason": "permission denied" }],
+  "left": [],
   "released": false,
   "expired": []
 }
@@ -159,6 +160,7 @@ Only use `--release` or `dkit release` when the person asks for the space to be 
 
 - `run_id` is `null` when nothing was moved.
 - `moved_*` counts everything cleaned. `freed_*` is the part already deleted; `held_*` is the part `dkit undo` can still put back.
+- `left` lists items that were to be freed at once but could not be deleted in full, in the shape described under [What could not be deleted](commands/undo.md#what-could-not-be-deleted).
 - `released` is `true` when nothing is held, so the run cannot be undone.
 - `expired` lists older runs whose 7 days were over and were released along the way.
 
@@ -305,7 +307,7 @@ With more than one app named, the preview has a different shape: the same object
 - `held_*` is everything the run still holds afterwards: `kept`, plus items that were not asked for.
 - With paths, every path must match something the run holds, either an item's own path or a folder above it. Otherwise the command fails and nothing is put back.
 
-`dkit history <run-id> --json` prints one run: `id`, `created_unix`, `state` and `items`. Each item has `original` (where it was), `bytes`, `rule_id` and a `status` whose `state` is `held`, `restored`, `released` or `failed`.
+`dkit history <run-id> --json` prints one run: `id`, `created_unix`, `state` and `items`. Each item has `original` (where it was), `bytes`, `rule_id` and a `status` whose `state` is `held`, `restored`, `released`, `failed` (with the `reason` it was not moved), `leftover` (part of it could not be deleted; the item then has `left_bytes`, what is left, when it could be measured) or `pending` (only after an interrupted run).
 
 `dkit history --json` prints an array of runs, newest first. Each has `id`, `created_unix`, `state` (`held`, `restored` or `released`) and `items`. A run is `held` while any of its items is; each item carries its own `status`.
 
@@ -323,7 +325,7 @@ With more than one app named, the preview has a different shape: the same object
 
 `paths` is the list as it now stands. `unchanged` holds paths given that changed nothing: already listed, or not on the list. Items a clean leaves alone because of the list appear in `skipped` (dry run) or `failed` with the reason `on your keep list` or `contains something on your keep list`.
 
-`dkit release --yes --json` prints an array of `{ "run_id", "bytes", "items" }`, one per run released.
+`dkit release --yes --json` prints an array of `{ "run_id", "bytes", "items", "left" }`, one per run released. `left` lists what could not be deleted; see [What could not be deleted](commands/undo.md#what-could-not-be-deleted).
 
 `dkit status --json` has `host`, `cpu`, `memory`, `disks`, `disk_io`, `networks`, `battery`, `temperatures`, `gpus`, `fans`, `process_count` and `top_processes`. Besides its load, `cpu` has `load_average`, `time` and `kinds`.
 
@@ -367,7 +369,7 @@ dkit status --json --watch | while read -r line; do ...; done
 
 `dkit doctor --json` has `checked_unix`, `checks` and `limits`. Each check has `id`, `title`, `state` (`ok`, `note` or `unknown`), `summary`, `items` and `advice`. The exit code is `0` whatever the checks say. See [Doctor](commands/doctor.md#output).
 
-`dkit analyze --json` has `root`, `total_bytes`, `file_count`, `dir_count`, `unreadable`, `entries` and `largest_files`. `entries` are the direct children of `root`, largest first. Each has `name`, `path`, `bytes`, `is_dir` and `file_count`, and one that a cleanup command covers also has `covered_by`:
+`dkit analyze --json` has `root`, `total_bytes`, `file_count`, `dir_count`, `unreadable` (how many entries could not be read), `entries` and `largest_files`. `entries` are the direct children of `root`, largest first. Each has `name`, `path`, `bytes`, `is_dir` and `file_count`, and one that a cleanup command covers also has `covered_by`:
 
 ```json
 { "name": "node_modules", "path": "/Users/sam/code/shop/node_modules", "bytes": 4294967296, "is_dir": true, "file_count": 48211,
