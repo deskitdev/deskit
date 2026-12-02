@@ -17,7 +17,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use super::delete::{Refused, delete_tree};
 use crate::env::Env;
+use crate::fsutil::measure;
 use crate::{Error, Result};
 
 /// How long a clean stays undoable before its space is released.
@@ -58,6 +60,10 @@ pub struct HeldItem {
     pub bytes: u64,
     pub is_dir: bool,
     pub status: ItemStatus,
+    /// For an item that is [`ItemStatus::Leftover`]: the size of what is
+    /// still in holding, when it could be measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +76,9 @@ pub enum ItemStatus {
     Released,
     /// Could not be moved; it was left where it was.
     Failed(String),
+    /// Deleting it was started and part of it, or all, refused. What is
+    /// left stays in holding and cannot be put back; release tries again.
+    Leftover,
 }
 
 impl Manifest {
@@ -95,11 +104,26 @@ impl Manifest {
         self.moved().count()
     }
 
+    /// Space still taken in holding by items that could not be deleted in
+    /// full. They cannot be put back; `release` tries them again.
+    pub fn left_bytes(&self) -> u64 {
+        self.with_status(&ItemStatus::Leftover)
+            .map(|i| i.left_bytes.unwrap_or(i.bytes))
+            .sum()
+    }
+
+    pub fn left_count(&self) -> usize {
+        self.with_status(&ItemStatus::Leftover).count()
+    }
+
     fn moved(&self) -> impl Iterator<Item = &HeldItem> {
         self.items.iter().filter(|i| {
             matches!(
                 i.status,
-                ItemStatus::Held | ItemStatus::Restored | ItemStatus::Released
+                ItemStatus::Held
+                    | ItemStatus::Restored
+                    | ItemStatus::Released
+                    | ItemStatus::Leftover
             )
         })
     }
@@ -113,8 +137,27 @@ impl Manifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Released {
     pub run_id: String,
+    /// Space freed: the items deleted in full, and the part of the others
+    /// that went.
     pub bytes: u64,
+    /// Items deleted in full.
     pub items: usize,
+    /// Items that could not be deleted in full, and what stopped them.
+    pub left: Vec<Leftover>,
+}
+
+/// What is left of one item that could not be deleted in full. It stays in
+/// holding, cannot be put back, and `release` tries it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Leftover {
+    /// Where the item was before it was taken.
+    pub original: PathBuf,
+    /// Where what is left of it is, in Deskit's holding.
+    pub held_at: PathBuf,
+    /// Size of what is left, when it could be measured.
+    pub bytes: Option<u64>,
+    /// The entries that would not be deleted, and why.
+    pub refused: Vec<Refused>,
 }
 
 impl Store {
@@ -235,43 +278,60 @@ impl Store {
     }
 
     /// Deletes what a run is holding, which frees the space and ends undo.
+    ///
+    /// An entry that refuses keeps only itself: everything else in the run
+    /// is deleted, and the items it was in are reported in
+    /// [`Released::left`]. The run is released all the same, so undo ends
+    /// for it, and a later release of the same run tries what is left
+    /// again, whatever became of the run since.
     pub fn release(&self, id: &str) -> Result<Released> {
         let mut manifest = self.load(id)?;
-        match manifest.state {
-            RunState::Held => {}
+        let leftovers_only = match manifest.state {
+            RunState::Held => false,
+            _ if manifest.left_count() > 0 => true,
             RunState::Restored => return Err(Error::RunFinished(id.to_string(), "undone")),
             RunState::Released => return Err(Error::RunFinished(id.to_string(), "released")),
-        }
-        let released = Released {
-            run_id: manifest.id.clone(),
-            bytes: manifest.held_bytes(),
-            items: manifest.held_count(),
         };
-        let items = self.items_dir(id);
         log::debug!(
-            "release {id}: deleting {} held items, {} bytes, in {}",
-            released.items,
-            released.bytes,
-            items.display()
+            "release {id}: deleting {} held items, {} bytes, and {} left by an earlier release",
+            manifest.held_count(),
+            manifest.held_bytes(),
+            manifest.left_count()
         );
-        match delete_tree(&items) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Error::io(format!("cannot delete {}", items.display()), e)),
-        }
+        let mut released = Released {
+            run_id: manifest.id.clone(),
+            bytes: 0,
+            items: 0,
+            left: Vec::new(),
+        };
         for item in &mut manifest.items {
-            if item.status == ItemStatus::Held {
-                item.status = ItemStatus::Released;
+            let take = match item.status {
+                ItemStatus::Held | ItemStatus::Leftover => true,
+                // Moved by a clean that was interrupted before it said so.
+                ItemStatus::Pending => {
+                    !leftovers_only
+                        && self
+                            .item_path(&manifest.id, item.index)
+                            .symlink_metadata()
+                            .is_ok()
+                }
+                _ => false,
+            };
+            if take {
+                self.free(&manifest.id, item, &mut released);
             }
         }
-        manifest.state = RunState::Released;
+        if manifest.state == RunState::Held {
+            manifest.state = RunState::Released;
+        }
+        let _ = fs::remove_dir(self.items_dir(id)); // only when empty
         self.save(&manifest)?;
         Ok(released)
     }
 
     /// Deletes the held items of a run that `pick` chooses and leaves the
-    /// others held. An item that cannot be deleted stays held, so what is
-    /// reported as freed really is.
+    /// others held. What is reported as freed really is: an item that does
+    /// not go in full is reported in [`Released::left`].
     pub(crate) fn release_items(
         &self,
         manifest: &mut Manifest,
@@ -281,41 +341,66 @@ impl Store {
             run_id: manifest.id.clone(),
             bytes: 0,
             items: 0,
+            left: Vec::new(),
         };
+        let id = manifest.id.clone();
         for item in &mut manifest.items {
-            if item.status != ItemStatus::Held || !pick(item) {
-                continue;
-            }
-            let path = self.item_path(&manifest.id, item.index);
-            let deleted = match path.symlink_metadata() {
-                Ok(meta) if meta.is_dir() => delete_tree(&path),
-                Ok(_) => fs::remove_file(&path),
-                Err(e) => Err(e),
-            };
-            log::debug!(
-                "run {}: freeing item {} ({}): {}",
-                manifest.id,
-                item.index,
-                item.original.display(),
-                deleted
-                    .as_ref()
-                    .map_or_else(|e| e.to_string(), |()| "deleted".to_string())
-            );
-            if deleted.is_ok() {
-                item.status = ItemStatus::Released;
-                released.bytes += item.bytes;
-                released.items += 1;
+            if item.status == ItemStatus::Held && pick(item) {
+                self.free(&id, item, &mut released);
             }
         }
-        if released.items > 0 && manifest.held_count() == 0 {
+        if manifest.held_count() == 0 {
             manifest.state = RunState::Released;
-            let _ = fs::remove_dir(self.items_dir(&manifest.id)); // empty now
+            let _ = fs::remove_dir(self.items_dir(&manifest.id)); // only when empty
         }
         self.save(manifest)?;
         Ok(released)
     }
 
+    /// Deletes one item from holding and records what became of it.
+    fn free(&self, id: &str, item: &mut HeldItem, released: &mut Released) {
+        let path = self.item_path(id, item.index);
+        let before = match item.status {
+            ItemStatus::Leftover => item.left_bytes.unwrap_or(item.bytes),
+            _ => item.bytes,
+        };
+        let refused = delete_tree(&path);
+        log::debug!(
+            "run {id}: freeing item {} ({}): {}",
+            item.index,
+            item.original.display(),
+            if refused.is_empty() {
+                "deleted".to_string()
+            } else {
+                format!("{} entries refused", refused.len())
+            }
+        );
+        if refused.is_empty() {
+            item.status = ItemStatus::Released;
+            item.left_bytes = None;
+            released.bytes += before;
+            released.items += 1;
+            return;
+        }
+        let measured = measure(&path);
+        let left = (measured.unreadable == 0).then_some(measured.bytes);
+        // What went is what was there less what is left; when what is left
+        // cannot be measured, nothing is claimed.
+        released.bytes += left.map_or(0, |left| before.saturating_sub(left));
+        item.status = ItemStatus::Leftover;
+        item.left_bytes = left;
+        released.left.push(Leftover {
+            original: item.original.clone(),
+            held_at: path,
+            bytes: left,
+            refused,
+        });
+    }
+
     /// Releases every held run created more than `max_age` before `now`.
+    /// What a run could not delete is in its [`Released::left`]; a run whose
+    /// record cannot be read or written is skipped, so one run never keeps
+    /// the others held.
     pub fn release_older_than(&self, max_age: Duration, now: SystemTime) -> Result<Vec<Released>> {
         let mut released = Vec::new();
         for run in self.history()? {
@@ -323,56 +408,13 @@ impl Store {
                 .duration_since(run.created())
                 .is_ok_and(|age| age > max_age);
             if run.state == RunState::Held && old {
-                released.push(self.release(&run.id)?);
+                match self.release(&run.id) {
+                    Ok(done) => released.push(done),
+                    Err(e) => log::debug!("expiry: run {} skipped: {e}", run.id),
+                }
             }
         }
         Ok(released)
-    }
-}
-
-/// Deletes the folder `path` and everything in it.
-///
-/// Some tools make what they download read-only: Go's module cache is
-/// folders without write permission, and nothing can be taken out of such a
-/// folder. When that stops the deletion, the folders below `path` are made
-/// writable by their owner, as `go clean -modcache` does, and it is tried
-/// once more. Links are never followed, so nothing outside `path` changes.
-pub(crate) fn delete_tree(path: &Path) -> std::io::Result<()> {
-    match fs::remove_dir_all(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            log::debug!(
-                "{}: permission denied, making its folders writable and trying again",
-                path.display()
-            );
-            allow_changes(path);
-            fs::remove_dir_all(path)
-        }
-        other => other,
-    }
-}
-
-/// Gives the owner write access to `path` and every folder below it. Best
-/// effort: what cannot be changed makes the next deletion fail as before.
-fn allow_changes(path: &Path) {
-    let Ok(meta) = path.symlink_metadata() else {
-        return;
-    };
-    if !meta.is_dir() {
-        return;
-    }
-    // Windows deletes read-only entries itself; only Unix modes need this.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode();
-        if mode & 0o700 != 0o700 {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700));
-        }
-    }
-    if let Ok(entries) = fs::read_dir(path) {
-        for entry in entries.flatten() {
-            allow_changes(&entry.path());
-        }
     }
 }
 

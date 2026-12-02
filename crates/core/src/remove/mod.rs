@@ -206,25 +206,45 @@ pub fn execute(env: &Env, install: &Install, exe: &Path) -> Result<Outcome> {
 
     let mut stuck = false;
     for item in plan.items {
-        let deleted = check(&plan.data_dir, &item.path).and_then(|found| match found {
-            Some(true) => delete_tree(&item.path).map_err(|e| describe(&e)),
-            Some(false) => fs::remove_file(&item.path).map_err(|e| describe(&e)),
+        let refused: Vec<Failure> = match check(&plan.data_dir, &item.path) {
+            // Everything in the folder that can go goes; each entry that
+            // refuses is named with its own reason.
+            Ok(Some(true)) => delete_tree(&item.path)
+                .into_iter()
+                .map(|refused| Failure {
+                    path: refused.path,
+                    reason: refused.reason.to_string(),
+                })
+                .collect(),
+            Ok(Some(false)) => match fs::remove_file(&item.path) {
+                Ok(()) => Vec::new(),
+                Err(e) => vec![Failure {
+                    path: item.path.clone(),
+                    reason: describe(&e),
+                }],
+            },
             // Gone since the plan was made a moment ago; nothing to do.
-            None => Ok(()),
-        });
-        log::debug!("remove: {} -> {deleted:?}", item.path.display());
-        match deleted {
-            Ok(()) => {
-                outcome.removed_bytes += item.bytes;
-                outcome.removed.push(item);
+            Ok(None) => Vec::new(),
+            Err(reason) => vec![Failure {
+                path: item.path.clone(),
+                reason,
+            }],
+        };
+        log::debug!(
+            "remove: {} -> {}",
+            item.path.display(),
+            if refused.is_empty() {
+                "deleted".to_string()
+            } else {
+                format!("{} entries stayed", refused.len())
             }
-            Err(reason) => {
-                stuck = true;
-                outcome.failed.push(Failure {
-                    path: item.path,
-                    reason,
-                });
-            }
+        );
+        if refused.is_empty() {
+            outcome.removed_bytes += item.bytes;
+            outcome.removed.push(item);
+        } else {
+            stuck = true;
+            outcome.failed.extend(refused);
         }
     }
     // Refuses a folder with anything in it, so what is not Deskit's stays.

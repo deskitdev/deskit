@@ -63,7 +63,7 @@ These limits are built into the program:
 - **Never anything you cleaned.** Files that were put back, and everything else on your machine, are as they were.
 - **Never administrator rights.** If the program's folder cannot be written to, the program stays and the report says so.
 
-The program is deleted last, and only when all of Deskit's files went. If something could not be deleted, `dkit` is still there to try again.
+The program is deleted last, and only when all of Deskit's files went. If something could not be deleted, `dkit` is still there to try again. Inside the folder of held runs, everything that can be deleted is; each entry that refuses is named in the report with the reason, such as `owned by root`.
 
 ## Options
 

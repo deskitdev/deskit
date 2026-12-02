@@ -1639,17 +1639,19 @@ fn run_release(mode: Mode, run: Option<String>, yes: bool) -> Result<()> {
     let ids: Vec<String> = match run {
         // Loading first turns a mistyped id into a clear error before asking.
         Some(id) => vec![store.load(&id)?.id],
+        // Runs still holding, and runs with something an earlier release
+        // could not delete, which is tried again.
         None => store
             .history()?
             .into_iter()
-            .filter(|r| r.state == held::RunState::Held)
+            .filter(|r| r.state == held::RunState::Held || r.left_count() > 0)
             .map(|r| r.id)
             .collect(),
     };
     let held: u64 = ids
         .iter()
         .filter_map(|id| store.load(id).ok())
-        .map(|r| r.held_bytes())
+        .map(|r| r.held_bytes() + r.left_bytes())
         .sum();
 
     if !ids.is_empty() && !yes {
@@ -1670,11 +1672,21 @@ fn run_release(mode: Mode, run: Option<String>, yes: bool) -> Result<()> {
         }
     }
 
-    let released = ids
-        .iter()
-        .map(|id| store.release(id))
-        .collect::<deskit_core::Result<Vec<Released>>>()?;
+    // One run that cannot be released does not keep the others held.
+    let mut released: Vec<Released> = Vec::new();
+    let mut stopped = Vec::new();
+    for id in &ids {
+        match store.release(id) {
+            Ok(done) => released.push(done),
+            Err(e) if ids.len() == 1 => return Err(e.into()),
+            Err(e) => stopped.push(format!("run {id}: {e}")),
+        }
+    }
     emit(mode, &released, || {
-        plain::runs::render_released(&released, Style::detect())
-    })
+        plain::runs::render_released(&released, env.home(), Style::detect())
+    })?;
+    if !stopped.is_empty() {
+        anyhow::bail!("{}", stopped.join("; "));
+    }
+    Ok(())
 }

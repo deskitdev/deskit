@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use deskit_core::format;
 use deskit_core::held::{
-    Failure, HOLD_PERIOD, ItemStatus, Manifest, Outcome, Released, Restored, RunState,
+    Failure, HOLD_PERIOD, ItemStatus, Leftover, Manifest, Outcome, Refusal, Released, Restored,
+    RunState,
 };
 use deskit_core::status::Disk;
 
@@ -152,6 +153,10 @@ pub fn render_clean(r: &CleanReport, style: Style) -> String {
             ))
         );
     }
+    let left: Vec<&Leftover> = (r.outcome.left.iter())
+        .chain(r.expired.iter().flat_map(|e| &e.left))
+        .collect();
+    leftovers(o, &left, r.home, style);
 
     if let Some(disk) = r.disk {
         let _ = writeln!(
@@ -333,10 +338,17 @@ pub fn render_run(run: &Manifest, home: &Path, now: SystemTime, style: Style) ->
     });
     for item in items {
         let (word, reason) = match &item.status {
-            ItemStatus::Held | ItemStatus::Pending => ("held", None),
+            ItemStatus::Held | ItemStatus::Pending => ("held", None::<String>),
             ItemStatus::Restored => ("put back", None),
             ItemStatus::Released => ("freed", None),
-            ItemStatus::Failed(reason) => ("not moved", Some(reason.as_str())),
+            ItemStatus::Failed(reason) => ("not moved", Some(reason.to_string())),
+            ItemStatus::Leftover => (
+                "not freed",
+                Some(format!(
+                    "{} left, could not be deleted",
+                    format::bytes(item.left_bytes.unwrap_or(item.bytes))
+                )),
+            ),
         };
         let mut path = tilde(&item.original, home);
         if item.is_dir {
@@ -350,10 +362,10 @@ pub fn render_run(run: &Manifest, home: &Path, now: SystemTime, style: Style) ->
             o,
             "  {:>9}  {}  {}{}",
             format::bytes(item.bytes),
-            if item.status == ItemStatus::Held {
-                style.good(&status)
-            } else {
-                style.dim(&status)
+            match item.status {
+                ItemStatus::Held => style.good(&status),
+                ItemStatus::Leftover => style.warn(&status),
+                _ => style.dim(&status),
             },
             squeeze_start(&path, room),
             style.dim(&tail)
@@ -371,10 +383,18 @@ pub fn render_run(run: &Manifest, home: &Path, now: SystemTime, style: Style) ->
             style,
         );
     }
+    if run.left_count() > 0 {
+        hint(
+            o,
+            &format!("dkit release {}", run.id),
+            "try again to delete what is left",
+            style,
+        );
+    }
     out
 }
 
-pub fn render_released(released: &[Released], style: Style) -> String {
+pub fn render_released(released: &[Released], home: &Path, style: Style) -> String {
     let mut out = String::new();
     let o = &mut out;
     let bytes: u64 = released.iter().map(|r| r.bytes).sum();
@@ -401,7 +421,112 @@ pub fn render_released(released: &[Released], style: Style) -> String {
             plural(released.len() as u64, "run", "runs")
         ))
     );
+    let left: Vec<&Leftover> = released.iter().flat_map(|r| &r.left).collect();
+    leftovers(o, &left, home, style);
     out
+}
+
+/// What a release could not delete: each item, the entries in it that
+/// refused and why, and for another user's files the one command that
+/// deletes them, which only the person can run.
+fn leftovers(o: &mut String, left: &[&Leftover], home: &Path, style: Style) {
+    const ENTRIES_SHOWN: usize = 3;
+    if left.is_empty() {
+        return;
+    }
+    let bytes: u64 = left.iter().filter_map(|l| l.bytes).sum();
+    let _ = writeln!(
+        o,
+        "  {}",
+        style.warn(&format!(
+            "{} could not be deleted in full · {} still held",
+            plural(left.len() as u64, "item", "items"),
+            format::bytes(bytes)
+        ))
+    );
+    for item in left.iter().take(FAILURES_SHOWN) {
+        let size = item
+            .bytes
+            .map_or(String::new(), |b| format!("  {}", format::bytes(b)));
+        let mut path = tilde(&item.original, home);
+        path.push(dir_mark(&path));
+        let room = style.width.saturating_sub(2 + columns(&size));
+        let _ = writeln!(o, "  {}{}", squeeze(&path, room), style.dim(&size));
+        for refused in item.refused.iter().take(ENTRIES_SHOWN) {
+            // Named where it was, which the person knows, not where it is held.
+            let was = refused.path.strip_prefix(&item.held_at).map_or_else(
+                |_| refused.path.clone(),
+                |inside| item.original.join(inside),
+            );
+            let reason = format!("  {}", refused.reason);
+            let room = style.width.saturating_sub(4 + columns(&reason));
+            let _ = writeln!(
+                o,
+                "    {}{}",
+                squeeze(&tilde(&was, home), room),
+                style.dim(&reason)
+            );
+        }
+        if item.refused.len() > ENTRIES_SHOWN {
+            let more = item.refused.len() - ENTRIES_SHOWN;
+            let _ = writeln!(
+                o,
+                "    {}",
+                style.dim(&format!("+ {more} more · --json lists them"))
+            );
+        }
+    }
+    if left.len() > FAILURES_SHOWN {
+        let more = left.len() - FAILURES_SHOWN;
+        let _ = writeln!(
+            o,
+            "  {}",
+            style.dim(&format!("+ {more} more · --json lists them"))
+        );
+    }
+    let _ = writeln!(o);
+
+    // Another user's files: only that user can delete them. A few are
+    // named one by one; many, by the held items they are in.
+    let theirs: Vec<&Path> = left
+        .iter()
+        .flat_map(|item| &item.refused)
+        .filter(|r| matches!(r.reason, Refusal::NotOwner { .. }))
+        .map(|r| r.path.as_path())
+        .collect();
+    if !theirs.is_empty() {
+        let paths: Vec<&Path> = if theirs.len() <= ENTRIES_SHOWN {
+            theirs
+        } else {
+            left.iter()
+                .filter(|item| {
+                    item.refused
+                        .iter()
+                        .any(|r| matches!(r.reason, Refusal::NotOwner { .. }))
+                })
+                .map(|item| item.held_at.as_path())
+                .collect()
+        };
+        let quoted: Vec<String> = paths.iter().map(|p| shell_quoted(p)).collect();
+        let _ = writeln!(
+            o,
+            "  {}",
+            style.dim("Files of another user can be deleted only by that user, or with sudo:")
+        );
+        // Printed whole, however long: a command that is cut cannot be run.
+        let _ = writeln!(
+            o,
+            "  {}\n",
+            style.bold(&format!("sudo rm -rf {}", quoted.join(" ")))
+        );
+    }
+    hint(o, "dkit release", "try again to delete what is left", style);
+    let _ = writeln!(o);
+}
+
+/// `path` in single quotes for a POSIX shell.
+fn shell_quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
 pub fn render_history(runs: &[Manifest], now: SystemTime, style: Style) -> String {
@@ -442,6 +567,12 @@ pub fn render_history(runs: &[Manifest], now: SystemTime, style: Style) -> Strin
             RunState::Restored => style.dim("undone"),
             RunState::Released => style.dim("released"),
         };
+        let state = if run.left_count() > 0 {
+            let left = format!(" · {} not deleted", format::bytes(run.left_bytes()));
+            format!("{state}{}", style.warn(&left))
+        } else {
+            state
+        };
         let _ = writeln!(
             o,
             "  {:<id_width$}  {:>7}  {:<9}  {}  {}",
@@ -457,6 +588,8 @@ pub fn render_history(runs: &[Manifest], now: SystemTime, style: Style) -> Strin
     if held > 0 {
         hint(o, "dkit undo [run]", "put a run back", style);
         hint(o, "dkit release", "free what is held, ends undo", style);
+    } else if runs.iter().any(|run| run.left_count() > 0) {
+        hint(o, "dkit release", "try again to delete what is left", style);
     }
     out
 }
@@ -529,6 +662,7 @@ mod tests {
             bytes,
             is_dir: true,
             status: status.clone(),
+            left_bytes: None,
         };
         Manifest {
             id: id.into(),
@@ -563,6 +697,7 @@ mod tests {
                 path: "/home/sam/Library/Logs/x.log".into(),
                 reason: "permission denied".into(),
             }],
+            left: Vec::new(),
         }
     }
 
@@ -583,6 +718,7 @@ mod tests {
                     run_id: "20261101-000000".into(),
                     bytes: GB,
                     items: 3,
+                    left: Vec::new(),
                 }],
                 labels: &labels,
                 home: Path::new("/home/sam"),
@@ -832,16 +968,127 @@ mod tests {
                 run_id: "a".into(),
                 bytes: GB,
                 items: 2,
+                left: Vec::new(),
             },
             Released {
                 run_id: "b".into(),
                 bytes: GB,
                 items: 1,
+                left: Vec::new(),
             },
         ];
-        let text = render_released(&released, Style::plain());
+        let home = Path::new("/home/sam");
+        let text = render_released(&released, home, Style::plain());
         assert!(text.contains("2.0 GB freed · 3 items from 2 runs"));
-        assert!(render_released(&[], Style::plain()).contains("Nothing is being held"));
+        assert!(!text.contains("could not be deleted") && !text.contains("sudo"));
+        assert!(render_released(&[], home, Style::plain()).contains("Nothing is being held"));
+    }
+
+    // Paths are joined in the test, and another user's files and `sudo`
+    // are a Unix matter.
+    #[cfg(unix)]
+    #[test]
+    fn a_release_that_could_not_delete_everything_names_what_and_why() {
+        use deskit_core::held::Refused;
+        let home = Path::new("/home/sam");
+        let held_at = PathBuf::from(
+            "/home/sam/Library/Application Support/Deskit/runs/20261202-062511/items/104",
+        );
+        let theirs = held_at.join("com.example.recovery");
+        let left = |refused: Vec<Refused>| Leftover {
+            original: "/home/sam/Library/Caches/two".into(),
+            held_at: held_at.clone(),
+            bytes: Some(4_096),
+            refused,
+        };
+        let released = [Released {
+            run_id: "20261202-062511".into(),
+            bytes: 34 * GB,
+            items: 359,
+            left: vec![left(vec![Refused {
+                path: theirs.clone(),
+                reason: Refusal::NotOwner { owner: 0 },
+            }])],
+        }];
+        let text = render_released(&released, home, Style::plain());
+        assert!(
+            text.contains("34.0 GB freed · 359 items from 1 run"),
+            "{text}"
+        );
+        assert!(text.contains("1 item could not be deleted in full · 4.1 KB still held"));
+        assert!(text.contains("~/Library/Caches/two/com.example.recovery  owned by root"));
+        assert!(text.contains(
+            "sudo rm -rf '/home/sam/Library/Application Support/Deskit/runs/\
+             20261202-062511/items/104/com.example.recovery'"
+        ));
+        assert!(text.contains("dkit release") && text.contains("try again"));
+        // Every line fits but the command, which is never cut.
+        let style = Style::plain();
+        assert!(
+            text.lines()
+                .filter(|l| !l.contains("sudo rm"))
+                .all(|l| columns(l) <= style.width),
+            "{text}"
+        );
+
+        // Other reasons get no command; many folders of another user are
+        // named by the held item they are in.
+        let others = [Released {
+            left: vec![left(vec![
+                Refused {
+                    path: held_at.join("a"),
+                    reason: Refusal::AccessControl,
+                },
+                Refused {
+                    path: held_at.join("b"),
+                    reason: Refusal::Locked,
+                },
+            ])],
+            ..released[0].clone()
+        }];
+        let text = render_released(&others, home, style);
+        assert!(text.contains("~/Library/Caches/two/a  an access-control list forbids"));
+        assert!(text.contains("~/Library/Caches/two/b  locked against changes"));
+        assert!(!text.contains("sudo"));
+        let many: Vec<Refused> = (0..5)
+            .map(|n| Refused {
+                path: held_at.join(format!("d{n}")),
+                reason: Refusal::NotOwner { owner: 0 },
+            })
+            .collect();
+        let many = [Released {
+            left: vec![left(many)],
+            ..released[0].clone()
+        }];
+        let text = render_released(&many, home, style);
+        assert!(text.contains("+ 2 more · --json lists them"));
+        assert!(text.contains("items/104'\n"), "{text}");
+
+        // A quote in a path stays a quote in the command.
+        assert_eq!(shell_quoted(Path::new("/a/it's")), r"'/a/it'\''s'");
+    }
+
+    #[test]
+    fn history_and_one_run_show_what_could_not_be_deleted() {
+        let now = UNIX_EPOCH + Duration::from_secs(10 * 86_400);
+        let mut record = run(
+            "20261202-062511",
+            9 * 86_400,
+            RunState::Released,
+            ItemStatus::Released,
+        );
+        record.items[1].status = ItemStatus::Leftover;
+        record.items[1].left_bytes = Some(4_096);
+        let text = render_history(std::slice::from_ref(&record), now, Style::plain());
+        assert!(text.contains("released · 4.1 KB not deleted"), "{text}");
+        assert!(text.contains("try again to delete what is left"));
+        let text = render_run(&record, Path::new("/home/sam"), now, Style::plain());
+        assert!(
+            text.contains("not freed  ~/Library/Caches/1/  4.1 KB left, could not be deleted"),
+            "{text}"
+        );
+        assert!(text.contains("dkit release 20261202-062511"));
+        assert!(text.lines().all(|l| columns(l) <= 80), "{text}");
     }
 
     #[test]

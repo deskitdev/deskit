@@ -321,9 +321,9 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "history",
         title: "Past runs",
-        description: "Past runs, newest first, with how much each still holds. With run_id: \
-                      every item of that run and what became of it. Read-only. Use it to answer \
-                      whether Deskit removed a file.",
+        description: "Past runs, newest first, with how much each still holds and what a \
+                      release could not delete. With run_id: every item of that run and what \
+                      became of it. Read-only. Use it to answer whether Deskit removed a file.",
         properties: r#"{"run_id":{"type":"string",
             "description":"Show this run item by item."}}"#,
         required: &[],
@@ -983,6 +983,10 @@ fn history(args: &Args, env: &Env) -> Result<Value> {
             "still_held_count": run.held_count(),
             "undo_days_left": (run.held_count() > 0)
                 .then(|| HOLD_PERIOD.saturating_sub(age).as_secs().div_ceil(86_400)),
+            // Items that a release could not delete in full. Only the person
+            // can try again, with `dkit release` in their own terminal.
+            "could_not_delete": (run.left_count() > 0).then(|| format::bytes(run.left_bytes())),
+            "could_not_delete_count": run.left_count(),
         })
     };
     let Some(id) = args.optional_text("run_id")? else {
@@ -1000,6 +1004,7 @@ fn history(args: &Args, env: &Env) -> Result<Value> {
                 ItemStatus::Restored => ("put back", None),
                 ItemStatus::Released => ("deleted", None),
                 ItemStatus::Failed(reason) => ("not moved", Some(reason)),
+                ItemStatus::Leftover => ("could not be deleted", None),
             };
             json!({
                 "path": item.original,

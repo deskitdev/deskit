@@ -11,6 +11,7 @@
 //!
 //! The user's [`KeepList`] lives here too: it applies to every such command.
 
+mod delete;
 mod keep;
 mod store;
 
@@ -20,9 +21,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::delete::delete_tree;
+pub use self::delete::{Refusal, Refused};
 pub use self::keep::{KeepList, full_path};
-pub(crate) use self::store::delete_tree;
-pub use self::store::{HOLD_PERIOD, HeldItem, ItemStatus, Manifest, Released, RunState, Store};
+pub use self::store::{
+    HOLD_PERIOD, HeldItem, ItemStatus, Leftover, Manifest, Released, RunState, Store,
+};
 use crate::clean::guard::Guard;
 use crate::env::{Env, real_path};
 use crate::{Error, Result};
@@ -93,6 +97,9 @@ pub struct Outcome {
     pub held_count: u64,
     /// Items left where they were, and why.
     pub failed: Vec<Failure>,
+    /// Items that were to be freed at once but could not be deleted in
+    /// full. What is left of them stays in holding until `release`.
+    pub left: Vec<Leftover>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -120,6 +127,7 @@ pub(crate) fn execute_checked(
         held_bytes: 0,
         held_count: 0,
         failed: Vec::new(),
+        left: Vec::new(),
     };
     if targets.is_empty() {
         return Ok(outcome);
@@ -140,6 +148,7 @@ pub(crate) fn execute_checked(
                 bytes: target.bytes,
                 is_dir: target.is_dir,
                 status: ItemStatus::Pending,
+                left_bytes: None,
             })
             .collect(),
     };
@@ -186,6 +195,7 @@ pub(crate) fn execute_checked(
         let freed = store.release_items(&mut manifest, |item| free_now[item.index as usize])?;
         outcome.freed_bytes = freed.bytes;
         outcome.freed_count = freed.items as u64;
+        outcome.left = freed.left;
         outcome.held_bytes = manifest.held_bytes();
         outcome.held_count = manifest.held_count() as u64;
         log::debug!(
@@ -274,8 +284,13 @@ pub fn restore_only(
     let guard = Guard::new(env);
     let id = manifest.id.clone();
     // What is in the run folder is the truth, whatever the record says: a
-    // clean that was interrupted leaves items marked pending.
-    let present = |item: &HeldItem| store.item_path(&id, item.index).symlink_metadata().is_ok();
+    // clean that was interrupted leaves items marked pending. What is left
+    // of an item that could not be deleted in full is not the item, so it
+    // is never put back.
+    let present = |item: &HeldItem| {
+        item.status != ItemStatus::Leftover
+            && store.item_path(&id, item.index).symlink_metadata().is_ok()
+    };
     let wanted =
         |item: &HeldItem| only.is_empty() || only.iter().any(|p| item.original.starts_with(p));
     for path in only {
@@ -640,7 +655,8 @@ mod tests {
             Released {
                 run_id: id,
                 bytes: 1_000,
-                items: 1
+                items: 1,
+                left: Vec::new(),
             }
         );
     }
@@ -732,7 +748,8 @@ mod tests {
             Released {
                 run_id: id.clone(),
                 bytes: 1_000,
-                items: 1
+                items: 1,
+                left: Vec::new(),
             }
         );
         assert!(!store.items_dir(&id).exists());
@@ -802,6 +819,212 @@ mod tests {
         let kept = fs::metadata(&elsewhere).unwrap().permissions().mode();
         assert_eq!(kept & 0o777, 0o555);
         mode(&elsewhere, 0o755);
+    }
+
+    /// Lays out, at `relative`, an app's cache with a folder in it that a
+    /// program running as root wrote, as found on a tester's Mac. Tests
+    /// cannot make root's files, so the folder is put down to root by name
+    /// and made read-only: the refusal is real.
+    #[cfg(unix)]
+    fn with_roots_folder(home: &Home, relative: &str) {
+        home.file(&format!("{relative}/mine.db"), "mine");
+        let theirs = home.path.join(relative).join("com.example.recovery");
+        home.file(
+            &format!("{relative}/com.example.recovery/queued_reports/r.json"),
+            "r",
+        );
+        delete::pretend::roots_own(&["com.example.recovery", "queued_reports"]);
+        read_only(&theirs.join("queued_reports"), true);
+        read_only(&theirs, true);
+    }
+
+    #[cfg(unix)]
+    fn read_only(path: &Path, on: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if on { 0o555 } else { 0o755 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// What the person does with the `sudo rm -rf` line the report gives.
+    #[cfg(unix)]
+    fn root_deletes(folder: &Path) {
+        read_only(&folder.join("queued_reports"), false);
+        read_only(folder, false);
+        fs::remove_dir_all(folder).unwrap();
+        delete::pretend::roots_own(&[]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_frees_all_but_another_users_folder_and_tries_it_again() {
+        let home = Home::new();
+        home.file("Library/Caches/one/x", "x");
+        with_roots_folder(&home, "Library/Caches/two");
+        home.file("Library/Caches/three/x", "x");
+        let id = home
+            .clean(&[
+                "Library/Caches/one",
+                "Library/Caches/two",
+                "Library/Caches/three",
+            ])
+            .run_id
+            .unwrap();
+        let store = home.store();
+        let theirs = store.item_path(&id, 1).join("com.example.recovery");
+
+        let released = store.release(&id).unwrap();
+
+        assert_eq!(released.items, 2);
+        assert!(released.bytes >= 2_000);
+        let [left] = released.left.as_slice() else {
+            panic!("{released:?}");
+        };
+        assert_eq!(left.original, home.path.join("Library/Caches/two"));
+        assert_eq!(left.held_at, store.item_path(&id, 1));
+        assert!(left.bytes.is_some());
+        assert_eq!(
+            left.refused,
+            [Refused {
+                path: theirs.clone(),
+                reason: Refusal::NotOwner { owner: 0 },
+            }]
+        );
+        // Everything else went, the rest of that item too.
+        assert!(!store.item_path(&id, 0).exists() && !store.item_path(&id, 2).exists());
+        assert!(!store.item_path(&id, 1).join("mine.db").exists());
+        // The record says what is left, and undo does not pretend.
+        let run = store.load(&id).unwrap();
+        assert_eq!(run.state, RunState::Released);
+        assert_eq!(run.items[1].status, ItemStatus::Leftover);
+        assert_eq!((run.left_count(), run.held_count()), (1, 0));
+        assert_eq!(Some(run.left_bytes()), left.bytes);
+        assert_eq!(run.moved_count(), 3);
+        assert_eq!(store.history().unwrap(), [run]);
+        assert!(matches!(
+            restore(Some(&id), &home.env(), &store),
+            Err(Error::RunFinished(_, "released"))
+        ));
+        assert!(matches!(
+            restore(None, &home.env(), &store),
+            Err(Error::NothingToUndo)
+        ));
+
+        // Asked again while it still refuses: the same, and nothing breaks.
+        let again = store.release(&id).unwrap();
+        assert_eq!((again.items, again.bytes, again.left.len()), (0, 0, 1));
+
+        // Once the person has deleted it, the next release finishes.
+        root_deletes(&theirs);
+        let last = store.release(&id).unwrap();
+        assert_eq!((last.items, last.left.len()), (1, 0));
+        assert!(!store.items_dir(&id).exists());
+        let run = store.load(&id).unwrap();
+        assert_eq!(run.items[1].status, ItemStatus::Released);
+        assert_eq!(run.left_count(), 0);
+        assert!(matches!(
+            store.release(&id),
+            Err(Error::RunFinished(_, "released"))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_item_freed_at_once_that_does_not_go_in_full_is_never_put_back() {
+        let home = Home::new();
+        with_roots_folder(&home, "Library/Caches/rebuilt");
+        home.file("Library/Caches/fetched/x", "y");
+        let mut targets = [
+            home.target("Library/Caches/rebuilt"),
+            home.target("Library/Caches/fetched"),
+        ];
+        targets[0].recovery = Recovery::Automatic;
+        let store = home.store();
+
+        let outcome = execute(&targets, &home.env(), &store, Hold::Costly, now()).unwrap();
+
+        assert_eq!((outcome.freed_count, outcome.held_count), (0, 1));
+        assert_eq!(outcome.left.len(), 1);
+        assert_eq!(
+            outcome.left[0].original,
+            home.path.join("Library/Caches/rebuilt")
+        );
+        let id = outcome.run_id.unwrap();
+        let run = store.load(&id).unwrap();
+        assert_eq!(run.state, RunState::Held);
+        assert_eq!(run.items[0].status, ItemStatus::Leftover);
+
+        // Undo puts back what is held, and not half of a cache.
+        let restored = restore(None, &home.env(), &store).unwrap();
+        assert_eq!((restored.restored_count, restored.held_count), (1, 0));
+        assert!(restored.kept.is_empty());
+        assert!(!home.path.join("Library/Caches/rebuilt").exists());
+        assert!(home.path.join("Library/Caches/fetched/x").exists());
+        assert!(matches!(
+            restore_only(
+                Some(&id),
+                &[home.path.join("Library/Caches/rebuilt")],
+                &home.env(),
+                &store
+            ),
+            Err(Error::RunFinished(_, "undone"))
+        ));
+        let run = store.load(&id).unwrap();
+        assert_eq!((run.state, run.left_count()), (RunState::Restored, 1));
+
+        // An undone run with something left can still be released.
+        root_deletes(&store.item_path(&id, 0).join("com.example.recovery"));
+        let released = store.release(&id).unwrap();
+        assert_eq!((released.items, released.left.len()), (1, 0));
+        assert_eq!(store.load(&id).unwrap().state, RunState::Restored);
+        assert!(!store.items_dir(&id).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expiry_frees_what_it_can_and_goes_on_to_the_next_run() {
+        let home = Home::new();
+        let store = home.store();
+        let day = Duration::from_secs(86_400);
+        let mut ids = Vec::new();
+        for name in ["stuck", "fine"] {
+            let relative = format!("Library/Caches/{name}");
+            if name == "stuck" {
+                with_roots_folder(&home, &relative);
+            } else {
+                home.file(&format!("{relative}/x"), "x");
+            }
+            let targets = [home.target(&relative)];
+            let then = now() - day * 10;
+            let outcome = execute(&targets, &home.env(), &store, Hold::Costly, then).unwrap();
+            ids.push(outcome.run_id.unwrap());
+        }
+        // A run whose record is damaged is skipped, not fatal.
+        home.file("Library/Caches/damaged/x", "x");
+        let targets = [home.target("Library/Caches/damaged")];
+        let damaged = execute(&targets, &home.env(), &store, Hold::Costly, now() - day * 9)
+            .unwrap()
+            .run_id
+            .unwrap();
+        fs::write(
+            store
+                .root()
+                .join("runs")
+                .join(&damaged)
+                .join("manifest.json"),
+            "not json",
+        )
+        .unwrap();
+
+        let released = store.release_older_than(HOLD_PERIOD, now()).unwrap();
+
+        let by_id = |id: &str| released.iter().find(|r| r.run_id == id).unwrap();
+        assert_eq!(released.len(), 2, "{released:?}");
+        assert_eq!(by_id(&ids[0]).left.len(), 1);
+        assert_eq!((by_id(&ids[1]).items, by_id(&ids[1]).left.len()), (1, 0));
+        for id in &ids {
+            assert_eq!(store.load(id).unwrap().state, RunState::Released);
+        }
+        root_deletes(&store.item_path(&ids[0], 0).join("com.example.recovery"));
     }
 
     /// A clean of one item that rebuilds itself and one that has to be

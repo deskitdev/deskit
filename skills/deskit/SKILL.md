@@ -143,6 +143,8 @@ Run ids come from `dkit history --json`. `dkit history <run-id> --json` lists ea
 
 To answer "did Deskit delete my file?", look in the history. If no run lists the path, say Deskit has no record of it. Do not go searching the person's folders.
 
+A release, or a run that frees items at once, can report `left`: items that could not be deleted in full, each with the entries that refused and a `reason.kind` (`not_owner`, `access_control`, `locked`, `protected`, `other`). Tell the person what refused and why. For `not_owner` the text report gives a `sudo rm -rf` command: show it to them to run themselves if they want; never run `sudo`, and never delete anything in Deskit's data folder by another route. History shows such runs as `not deleted`; `dkit release` tries them again.
+
 ## Protecting something
 
 ```sh

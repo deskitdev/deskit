@@ -81,6 +81,7 @@ crates/core          deskit-core: all logic. No UI, no printing.
     ├── held/        shared by every command that removes files
     │   ├── mod.rs       the checked move, hold policy, undo
     │   ├── store.rs     held runs, history, release
+    │   ├── delete.rs    deleting from holding: frees what it can, names what refuses
     │   └── keep.rs      the user's keep list file
     ├── clean/       caches and logs in known places
     │   ├── mod.rs       plan(): what a clean would do; Coverage: whether a rule covers a path

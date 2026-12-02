@@ -5,7 +5,7 @@
 Things to know before using or recommending it:
 
 - Every command that removes files has a preview (`--dry-run`) and does nothing without a go-ahead (`--yes`) outside a terminal.
-- Removed files that cost something to get back are held for 7 days and `dkit undo` puts them back. Only `dkit release`, or `--release`, deletes for good. `dkit installers` has no `--release`: installer files are always held.
+- Removed files that cost something to get back are held for 7 days and `dkit undo` puts them back. Only `dkit release`, or `--release`, deletes for good. An entry it cannot delete, such as one owned by root, is named with the reason; everything else is freed and the rest is tried again on the next release. `dkit installers` has no `--release`: installer files are always held.
 - `dkit purge` and `dkit installers` never take anything from a folder a cloud service keeps in sync (iCloud Drive, Dropbox, OneDrive and the like), because that would delete it on the person's other devices. There is no option to override it; do not remove such files another way.
 - Every command prints JSON with `--json`. `dkit status --json --watch` prints one JSON object per line until stopped.
 - It never uses the network by itself. Only `dkit update`, typed by the person, downloads anything.
