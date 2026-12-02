@@ -998,7 +998,7 @@ mod tests {
         let left = |refused: Vec<Refused>| Leftover {
             original: "/home/sam/Library/Caches/two".into(),
             held_at: held_at.clone(),
-            bytes: Some(4_096),
+            bytes: Some(4 * deskit_core::format::BASE),
             refused,
         };
         let released = [Released {
@@ -1015,7 +1015,7 @@ mod tests {
             text.contains("34.0 GB freed · 359 items from 1 run"),
             "{text}"
         );
-        assert!(text.contains("1 item could not be deleted in full · 4.1 KB still held"));
+        assert!(text.contains("1 item could not be deleted in full · 4.0 KB still held"));
         assert!(text.contains("~/Library/Caches/two/com.example.recovery  owned by root"));
         assert!(text.contains(
             "sudo rm -rf '/home/sam/Library/Application Support/Deskit/runs/\
@@ -1078,13 +1078,13 @@ mod tests {
             ItemStatus::Released,
         );
         record.items[1].status = ItemStatus::Leftover;
-        record.items[1].left_bytes = Some(4_096);
+        record.items[1].left_bytes = Some(4 * deskit_core::format::BASE);
         let text = render_history(std::slice::from_ref(&record), now, Style::plain());
-        assert!(text.contains("released · 4.1 KB not deleted"), "{text}");
+        assert!(text.contains("released · 4.0 KB not deleted"), "{text}");
         assert!(text.contains("try again to delete what is left"));
         let text = render_run(&record, Path::new("/home/sam"), now, Style::plain());
         assert!(
-            text.contains("not freed  ~/Library/Caches/1/  4.1 KB left, could not be deleted"),
+            text.contains("not freed  ~/Library/Caches/1/  4.0 KB left, could not be deleted"),
             "{text}"
         );
         assert!(text.contains("dkit release 20261202-062511"));
