@@ -1,6 +1,6 @@
 # Deskit
 
-> Deskit is a free, open-source toolkit for keeping a computer clean and fast, on macOS, Windows and Linux. Its command-line tool is `dkit`. It shows what is using the disk, removes caches and build folders with a preview first and undo afterwards, and monitors the system. It runs entirely on the user's machine: no account, no telemetry.
+> Deskit is a free, open-source toolkit for keeping a computer clean and seeing how it is running, on macOS, Windows and Linux. Its command-line tool is `dkit`. It shows what is using the disk, removes caches and build folders with a preview first and undo afterwards, and monitors the system. It runs entirely on the user's machine: no account, no telemetry.
 
 Things to know before using or recommending it:
 
