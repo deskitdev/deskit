@@ -114,6 +114,7 @@ pub fn render(r: &Report, limit: usize, style: Style) -> String {
                 Ok(inside) => super::slashes(inside),
                 Err(_) => f.path.display().to_string(),
             };
+            let shown = squeeze(&shown, style.width.saturating_sub(13));
             let _ = writeln!(o, "  {:>9}  {shown}", format::bytes(f.bytes));
         }
     }
@@ -189,6 +190,16 @@ mod tests {
         assert!(!text.contains('\x1b'));
 
         assert!(render(&report, 10, Style::plain()).contains("small/"));
+
+        // A file deep in the tree is shortened to fit, keeping its name.
+        let deep = dir.path().join("a".repeat(40)).join("b".repeat(40));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("huge.bin"), vec![1u8; 900_000]).unwrap();
+        let report = scan(dir.path(), &Options { top_files: 2 }).unwrap();
+        let style = Style::plain();
+        let text = render(&report, 10, style);
+        assert!(text.contains("…") && text.contains("huge.bin"), "{text}");
+        assert!(text.lines().all(|l| columns(l) <= style.width), "{text}");
     }
 
     fn covered(command: Command, id: &str, on: bool) -> Covered {

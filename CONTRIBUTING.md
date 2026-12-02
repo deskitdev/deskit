@@ -51,6 +51,8 @@ cargo clippy --all-targets   # must be clean
 cargo test                   # must pass
 ```
 
+CI runs the same checks, with warnings counted as errors, on Linux, Windows and macOS for every pull request and every push to `main`. It also builds the Linux and Intel Mac versions the way a release does, so a pull request that would break a release shows it before one is made.
+
 - Run the command you changed, against a fake home if it changes files.
 - Update what describes it: the page in `docs/commands/`, and `docs/mcp.md` if a tool for AI assistants changed. Tests fail when the docs name a command, option or tool that does not exist.
 - Say which systems you tested on. Only macOS has been used on a real machine so far, so results from Windows and Linux are especially useful.

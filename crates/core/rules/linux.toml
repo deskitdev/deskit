@@ -54,10 +54,10 @@ description = "Packages npm has downloaded. They are fetched again when needed."
 category = "developer"
 recovery = "download"
 paths = ["~/.npm/_cacache"]
+default = false
 
 # Apps built on Chromium keep web caches inside their own data folder. Only
 # these exact folder names are reachable there; the engine refuses any other.
-default = false
 [[rule]]
 id = "desktop-app-caches"
 name = "Desktop app caches"

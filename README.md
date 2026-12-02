@@ -33,7 +33,7 @@
 - **AI assistants**: a built-in MCP server and plugins for Claude Code, Codex and Gemini CLI. Ask in your own words; anything you could miss stays held.
 - **Private**: `dkit` has no account and no telemetry. Everything runs on your machine, and the network is only used when you run `dkit update`.
 
-> Early version. Tested on macOS only so far. The Windows and Linux code and rules exist and pass the tests, but have not been run on real machines.
+> Early version. Every feature has been run on macOS. On Linux, every command has been run in an Ubuntu 24.04 container and the basics in Fedora 42 and Alpine 3.22 containers, all on an Apple silicon Mac (arm64) against a test home folder; not yet on x86-64, on a machine with its own sensors, or in a desktop session. The Windows code and rules pass the tests but have not been run on a real machine.
 
 ## Desktop app
 

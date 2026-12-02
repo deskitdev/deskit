@@ -49,7 +49,12 @@ pub const ENTRIES: [Entry; 8] = [
         command: "uninstall",
         key: 'u',
         title: "Uninstall",
-        what: "Remove an app with what it left behind",
+        // Said where it does not work yet, as the command list in the help says it.
+        what: if cfg!(target_os = "macos") {
+            "Remove an app with what it left behind"
+        } else {
+            "Remove an app with what it left behind (macOS)"
+        },
         here: false,
     },
     Entry {

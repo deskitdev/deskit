@@ -96,3 +96,4 @@ The list lives in [`guard.rs`](../../crates/core/src/clean/guard.rs).
 - The scan can take a minute or two when a cache holds millions of files.
 - Whether an app is running is judged by recent file changes, not by looking at processes. A running app that has been idle can still have its cache moved. Apps rebuild their caches, but may need a restart.
 - Build folders inside your projects (`node_modules`, `target`, `.next`) are not covered here. Use [`dkit purge`](purge.md) for those.
+- On Linux, `{XDG_CACHE_HOME}` in a rule is `$XDG_CACHE_HOME` when that holds a full path, and `~/.cache` when it is unset, empty or not a full path, as the XDG specification says. A cache folder set outside your home folder is out of reach and reported as left alone.

@@ -323,10 +323,10 @@ fn consider(
     let selected = options.min_idle_days == 0
         || idle_days.is_some_and(|days| days >= u64::from(options.min_idle_days));
     log::debug!(
-        "purge: {} is {}, project idle {:?} days, {}",
+        "purge: {} is {}, project idle {} days, {}",
         path.display(),
         kind.id,
-        idle_days,
+        idle_days.map_or("an unknown number of".to_string(), |days| days.to_string()),
         if selected {
             "selected"
         } else {

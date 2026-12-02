@@ -198,7 +198,12 @@ pub fn render(s: &Snapshot, style: Style) -> String {
         o,
         "CPU",
         f64::from(s.cpu.usage_percent) / 100.0,
-        format!("{} · {} cores", s.cpu.brand, s.cpu.cores),
+        // Linux in a virtual machine on an Apple silicon Mac gives none.
+        if s.cpu.brand.is_empty() {
+            format!("{} cores", s.cpu.cores)
+        } else {
+            format!("{} · {} cores", s.cpu.brand, s.cpu.cores)
+        },
     );
     // Under the processor's line, each only where the system gives it.
     for facts in [cpu_time_facts(&s.cpu), core_kind_facts(&s.cpu)] {
@@ -474,6 +479,13 @@ pub(crate) mod tests {
             assert!(!text.contains(absent), "{absent:?} in:\n{text}");
         }
         assert!(text.contains("\n  Disks\n"), "{text}");
+
+        // A system that names no processor leaves no separator dangling.
+        let mut snap = bare();
+        snap.cpu.brand = String::new();
+        let text = render(&snap, Style::plain());
+        assert!(text.contains("%  4 cores\n"), "{text}");
+        assert!(!text.contains("· 4 cores"), "{text}");
     }
 
     #[test]

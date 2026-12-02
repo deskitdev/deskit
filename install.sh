@@ -34,9 +34,14 @@ case "$(uname -m)" in
 esac
 file="dkit-$arch-$os.tar.gz"
 
-# DESKIT_DOWNLOAD_BASE is for testing this script against local files.
+# DESKIT_DOWNLOAD_BASE is for testing this script against local files. A
+# folder may be given as a path, as `dkit update` allows: curl needs it as a
+# file address.
 if [ -n "${DESKIT_DOWNLOAD_BASE:-}" ]; then
-    base="$DESKIT_DOWNLOAD_BASE"
+    base="${DESKIT_DOWNLOAD_BASE%/}"
+    case "$base" in
+        /*) base="file://$base" ;;
+    esac
 elif [ "$version" = "latest" ]; then
     base="https://github.com/$repo/releases/latest/download"
 else

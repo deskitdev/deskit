@@ -393,12 +393,21 @@ fn off_by_default(o: &mut String, plan: &Plan, style: Style) {
         .max()
         .unwrap_or(0);
     for group in groups {
+        // The name gives way first: the id and what it costs must stay whole.
+        let cost = columns(recovery_text(group.recovery));
+        let room = style.width.saturating_sub(15 + id_width + 3 + cost);
+        let name = if columns(&group.name) > room && room > 1 {
+            let kept: String = group.name.chars().take(room - 1).collect();
+            format!("{kept}…")
+        } else {
+            group.name.clone()
+        };
         let _ = writeln!(
             o,
             "  {:>9}  {:<id_width$}  {}{}{}",
             format::bytes(group.bytes),
             group.rule_id,
-            group.name,
+            name,
             style.dim(" · "),
             recovery(group.recovery, style)
         );
@@ -451,12 +460,20 @@ pub fn render_rules(rules: &[Rule], style: Style) -> String {
                 style.dim(" · off by default")
             }
         );
-        let _ = writeln!(
-            out,
-            "  {} {}",
-            style.bold(&format!("{}.", rule.name)),
-            rule.description
-        );
+        // Wrapped with the name in front, so the first line is as long as
+        // the others; only then is the name made bold.
+        let name = format!("{}.", rule.name);
+        let text = format!("{name} {}", rule.description);
+        for (i, line) in wrap(&text, style.width.saturating_sub(2))
+            .into_iter()
+            .enumerate()
+        {
+            let line = match line.strip_prefix(&name) {
+                Some(rest) if i == 0 => format!("{}{rest}", style.bold(&name)),
+                _ => line,
+            };
+            let _ = writeln!(out, "  {line}");
+        }
         for path in &rule.paths {
             let _ = writeln!(out, "    {path}");
         }
@@ -805,5 +822,46 @@ mod tests {
         assert!(text.contains("trash · cannot be undone · off by default"));
         assert!(text.contains("except ~/Library/Caches/com.apple.*"));
         assert!(text.contains("only if unchanged for 7 days"));
+        assert!(text.contains("\n  App caches. "), "{text}");
+    }
+
+    #[test]
+    fn rules_not_included_fit_the_width() {
+        let mut plan = sample();
+        for (id, name) in [
+            ("playwright-browsers", "Playwright browsers"),
+            ("cargo-cache", "Cargo download cache"),
+        ] {
+            plan.groups
+                .push(group(id, name, Recovery::Download, false, &[MB]));
+        }
+        let style = Style::plain();
+        let text = render(&plan, &ctx(false), style);
+        assert!(text.contains("Not included"), "{text}");
+        assert!(text.contains("cargo-cache"), "{text}");
+        assert!(text.contains("re-downloads when needed"), "{text}");
+        for line in text.lines() {
+            assert!(
+                columns(line) <= style.width,
+                "{} wide: {line:?}",
+                columns(line)
+            );
+        }
+    }
+
+    #[test]
+    fn rule_list_fits_the_width_on_every_system() {
+        use deskit_core::clean::rules::{LINUX, MACOS, WINDOWS, parse};
+        let style = Style::plain();
+        for file in [MACOS, LINUX, WINDOWS] {
+            let text = render_rules(&parse(file).unwrap(), style);
+            for line in text.lines() {
+                assert!(
+                    columns(line) <= style.width,
+                    "{} wide: {line:?}",
+                    columns(line)
+                );
+            }
+        }
     }
 }

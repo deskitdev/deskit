@@ -254,7 +254,7 @@ impl Store {
             released.bytes,
             items.display()
         );
-        match fs::remove_dir_all(&items) {
+        match delete_tree(&items) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::io(format!("cannot delete {}", items.display()), e)),
@@ -288,7 +288,7 @@ impl Store {
             }
             let path = self.item_path(&manifest.id, item.index);
             let deleted = match path.symlink_metadata() {
-                Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path),
+                Ok(meta) if meta.is_dir() => delete_tree(&path),
                 Ok(_) => fs::remove_file(&path),
                 Err(e) => Err(e),
             };
@@ -327,6 +327,52 @@ impl Store {
             }
         }
         Ok(released)
+    }
+}
+
+/// Deletes the folder `path` and everything in it.
+///
+/// Some tools make what they download read-only: Go's module cache is
+/// folders without write permission, and nothing can be taken out of such a
+/// folder. When that stops the deletion, the folders below `path` are made
+/// writable by their owner, as `go clean -modcache` does, and it is tried
+/// once more. Links are never followed, so nothing outside `path` changes.
+pub(crate) fn delete_tree(path: &Path) -> std::io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            log::debug!(
+                "{}: permission denied, making its folders writable and trying again",
+                path.display()
+            );
+            allow_changes(path);
+            fs::remove_dir_all(path)
+        }
+        other => other,
+    }
+}
+
+/// Gives the owner write access to `path` and every folder below it. Best
+/// effort: what cannot be changed makes the next deletion fail as before.
+fn allow_changes(path: &Path) {
+    let Ok(meta) = path.symlink_metadata() else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    // Windows deletes read-only entries itself; only Unix modes need this.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700));
+        }
+    }
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            allow_changes(&entry.path());
+        }
     }
 }
 

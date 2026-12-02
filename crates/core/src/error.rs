@@ -87,22 +87,47 @@ pub enum Error {
     #[error("scan cancelled")]
     Cancelled,
 
+    // The cause of these two is part of the message and is not also given
+    // as the source: the CLI prints the whole chain, which said it twice.
     #[error("cannot read system information: {0}")]
-    System(#[from] sysinfo::Error),
+    System(sysinfo::Error),
 
-    #[error("{context}: {source}")]
+    #[error("{context}: {cause}")]
     Io {
         context: String,
-        #[source]
-        source: std::io::Error,
+        cause: std::io::Error,
     },
+}
+
+impl From<sysinfo::Error> for Error {
+    fn from(error: sysinfo::Error) -> Self {
+        Self::System(error)
+    }
 }
 
 impl Error {
     pub(crate) fn io(context: impl Into<String>, source: std::io::Error) -> Self {
         Self::Io {
             context: context.into(),
-            source,
+            cause: source,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cause_of_an_io_error_is_said_once() {
+        let error = Error::io(
+            "cannot delete /home/sam/x",
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        );
+        let text = error.to_string();
+        assert!(text.starts_with("cannot delete /home/sam/x: "), "{text}");
+        assert_eq!(text.matches("ermission denied").count(), 1, "{text}");
+        // A chain printed in full, as the CLI does, has nothing to add.
+        assert!(std::error::Error::source(&error).is_none());
     }
 }

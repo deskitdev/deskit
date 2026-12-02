@@ -21,7 +21,7 @@ use serde::Serialize;
 use crate::Result;
 use crate::env::{Env, real_path};
 use crate::fsutil::{measure, temp_beside};
-use crate::held::{Failure, KeepList, RunState, Store};
+use crate::held::{Failure, KeepList, RunState, Store, delete_tree};
 use crate::install::{Install, Origin};
 use crate::purge::SavedFolders;
 
@@ -207,7 +207,7 @@ pub fn execute(env: &Env, install: &Install, exe: &Path) -> Result<Outcome> {
     let mut stuck = false;
     for item in plan.items {
         let deleted = check(&plan.data_dir, &item.path).and_then(|found| match found {
-            Some(true) => fs::remove_dir_all(&item.path).map_err(|e| describe(&e)),
+            Some(true) => delete_tree(&item.path).map_err(|e| describe(&e)),
             Some(false) => fs::remove_file(&item.path).map_err(|e| describe(&e)),
             // Gone since the plan was made a moment ago; nothing to do.
             None => Ok(()),

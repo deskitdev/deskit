@@ -98,4 +98,4 @@ The exit code is `0` whatever the report says. A check that cannot be made becom
 
 - The checks run the system's own tools (`plutil`, `tmutil`, `diskutil`) by their full paths. One that is missing, fails or takes longer than five seconds makes its own check `unknown` and leaves the rest alone.
 - The whole report takes about half a second.
-- Only macOS has been run on a real machine.
+- Only macOS has been run on a real machine. On Linux, where only the disk space check exists, it has been run in Ubuntu, Fedora and Alpine containers.

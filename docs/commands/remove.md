@@ -117,7 +117,7 @@ When there is nothing of Deskit's to delete, the command says so and exits with 
 
 ## Known limits
 
-- Tried on macOS only.
+- Tried on macOS, and on Linux in an Ubuntu container with a test home folder.
 - On Windows the program file is never deleted; delete `dkit.exe`, and `dkit.exe.old` if an update left one, yourself.
 - A copy of `dkit` in another place is not looked for. Only the one that is running is considered.
 - An assistant cannot do this for you: there is no MCP tool for it.

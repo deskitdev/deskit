@@ -130,7 +130,7 @@ impl Env {
             add("XDG_DATA_HOME", from_env("XDG_DATA_HOME"));
             add(
                 "XDG_CACHE_HOME",
-                from_env("XDG_CACHE_HOME").or_else(|| Some(home.join(".cache"))),
+                Some(xdg_or(from_env("XDG_CACHE_HOME"), &home, ".cache")),
             );
         }
         log::debug!(
@@ -140,6 +140,16 @@ impl Env {
         );
         Ok(env)
     }
+}
+
+/// The folder an XDG variable names, or its default below home. The XDG
+/// Base Directory specification says a value that is empty or not absolute
+/// is to be ignored and the default used; taking it as "no folder" instead
+/// left every rule under it with nothing to look at.
+fn xdg_or(value: Option<PathBuf>, home: &Path, default: &str) -> PathBuf {
+    value
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| below(home, default))
 }
 
 /// How many segments `path` lies below `ancestor` (0 when equal), or `None`
@@ -278,6 +288,18 @@ mod tests {
                 .kept(&abs("/home/sam/.cache/models"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn an_empty_or_relative_xdg_value_means_the_default() {
+        let home = abs("/home/sam");
+        let xdg = |value: Option<&str>| xdg_or(value.map(PathBuf::from), &home, ".cache");
+        assert_eq!(xdg(None), home.join(".cache"));
+        assert_eq!(xdg(Some("")), home.join(".cache"));
+        assert_eq!(xdg(Some("cache")), home.join(".cache"));
+        assert_eq!(xdg(Some("./x/cache")), home.join(".cache"));
+        let set = abs("/data/sam/cache");
+        assert_eq!(xdg(Some(&set.to_string_lossy())), set);
     }
 
     #[test]

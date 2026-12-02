@@ -120,7 +120,9 @@ assets               logo.svg, shown in the README
 llms.txt             map of the docs for AI tools, and how an agent installs Deskit
 install.sh           installs the latest release for one user (macOS, Linux)
 CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pull request needs
-.github/workflows    ci.yml: checks on demand; release.yml: builds and publishes on a v* tag
+.github/workflows    ci.yml: checks every push to main and every pull request on Linux, Windows
+                     and macOS, and builds the release's other targets; release.yml: builds and
+                     publishes on a v* tag
 ```
 
 ## Conventions
@@ -158,7 +160,7 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 - **A pseudo-terminal from `script` starts at size 0×0.** Set one first: `script -q out sh -c "stty rows 30 cols 110; exec dkit status"`.
 - **Sensors answer when they have nothing to say.** On a Mac, switched-off temperature sensors report about -9199 °C, and every volume of one disk reports that disk's read and write counters. `status.rs` filters the first and counts the second once.
 - **A tool's first figures are not always now.** `iostat` prints the time since startup on its first line; only a later line is a measurement. In the device tree a processor's entry name (`cpu10@200`) is not its number: `logical-cpu-id` is. A Mac GPU's `Alloc system memory` counts everything set aside for it; `In use system memory` only what running work holds. Check which one a figure is by loading the machine and watching.
-- **A `mut`, import or variable needed on one system only breaks the others,** since CI builds Windows with warnings as errors. Prefer `cfg!(...)` in an `if`, which compiles every branch everywhere, to a `#[cfg(...)]` block.
+- **A `mut`, import or variable needed on one system only breaks the others,** since CI builds Linux, Windows and macOS with warnings as errors. Prefer `cfg!(...)` in an `if`, which compiles every branch everywhere, to a `#[cfg(...)]` block.
 - **macOS**: `~/.Trash` cannot be read without Full Disk Access, and `/` and `/System/Volumes/Data` are the same disk.
 
 ## Before you finish

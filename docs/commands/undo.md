@@ -75,6 +75,8 @@ Releasing deletes held items for good. It asks first, and outside a terminal it 
 
 You rarely need it: runs older than 7 days are released automatically the next time you run `dkit clean` or `dkit purge`. Use it when you want the space back sooner.
 
+Some tools make what they download read-only: Go's module cache is folders nobody may write to. When a held folder cannot be deleted for that reason, its folders are made writable by you and it is deleted, as `go clean -modcache` does. Links inside are not followed, so nothing outside the held folder changes.
+
 ## Where things are held
 
 Inside Deskit's data folder, in `runs/<run id>/`:

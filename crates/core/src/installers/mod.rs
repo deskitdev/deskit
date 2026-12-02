@@ -226,10 +226,10 @@ fn consider(
     let selected = options.min_age_days == 0
         || age_days.is_some_and(|days| days >= u64::from(options.min_age_days));
     log::debug!(
-        "installers: {} is {}, arrived {:?} days ago, {}",
+        "installers: {} is {}, arrived {} days ago, {}",
         path.display(),
         kind.id,
-        age_days,
+        age_days.map_or("an unknown number of".to_string(), |days| days.to_string()),
         if selected {
             "selected"
         } else {

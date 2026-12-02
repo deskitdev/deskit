@@ -21,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub use self::keep::{KeepList, full_path};
+pub(crate) use self::store::delete_tree;
 pub use self::store::{HOLD_PERIOD, HeldItem, ItemStatus, Manifest, Released, RunState, Store};
 use crate::clean::guard::Guard;
 use crate::env::{Env, real_path};
@@ -753,6 +754,54 @@ mod tests {
             Err(Error::NothingToUndo)
         ));
         assert!(!home.path.join("Library/Caches/app").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_made_read_only_by_their_tool_are_still_freed() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode: u32| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let home = Home::new();
+        // Laid out as Go leaves its module cache: files in folders nobody
+        // may write to, and a link out that must not be followed.
+        let outside = home.file("elsewhere/kept.txt", "kept");
+        let elsewhere = outside.parent().unwrap().to_path_buf();
+        let lay_out = |top: &str| {
+            let module = format!("{top}/example.com/m@v1");
+            home.file(&format!("{module}/go.mod"), "module m");
+            home.file(&format!("{module}/sub/a.go"), "package a");
+            std::os::unix::fs::symlink(&elsewhere, home.path.join(&module).join("link")).unwrap();
+            for folder in [
+                format!("{module}/sub"),
+                module,
+                format!("{top}/example.com"),
+            ] {
+                mode(&home.path.join(folder), 0o555);
+            }
+        };
+        mode(&elsewhere, 0o555);
+
+        // Held, then released.
+        lay_out("go/pkg/mod");
+        let id = home.clean(&["go/pkg/mod"]).run_id.unwrap();
+        let store = home.store();
+        assert_eq!(store.release(&id).unwrap().items, 1);
+        assert!(!store.items_dir(&id).exists());
+
+        // Freed at once.
+        lay_out("cache/tool");
+        let targets = [home.target("cache/tool")];
+        let outcome = execute(&targets, &home.env(), &store, Hold::Nothing, now()).unwrap();
+        assert_eq!((outcome.freed_count, outcome.held_count), (1, 0));
+        assert!(!home.path.join("cache/tool").exists());
+
+        // What the links led to is as it was.
+        assert!(outside.exists());
+        let kept = fs::metadata(&elsewhere).unwrap().permissions().mode();
+        assert_eq!(kept & 0o777, 0o555);
+        mode(&elsewhere, 0o755);
     }
 
     /// A clean of one item that rebuilds itself and one that has to be

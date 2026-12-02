@@ -425,6 +425,8 @@ pub fn render_history(runs: &[Manifest], now: SystemTime, style: Style) -> Strin
         style.gap(title, &note),
         style.dim(&note)
     );
+    // Two runs in one second get ids with a suffix, `20261202-040316-1`.
+    let id_width = runs.iter().map(|run| run.id.len()).max().unwrap_or(0);
     for run in runs {
         let state = match run.state {
             RunState::Held => {
@@ -442,11 +444,12 @@ pub fn render_history(runs: &[Manifest], now: SystemTime, style: Style) -> Strin
         };
         let _ = writeln!(
             o,
-            "  {}  {:>9}  {:<11}  {:<15}  {}",
+            "  {:<id_width$}  {:>7}  {:<9}  {}  {}",
             run.id,
             format::bytes(run.moved_bytes()),
             plural(run.moved_count() as u64, "item", "items"),
-            style.dim(&ago(now, run.created())),
+            // Padded before it is styled, so colour codes do not count.
+            style.dim(&format!("{:<14}", ago(now, run.created()))),
             state
         );
     }
@@ -769,6 +772,22 @@ mod tests {
         assert!(text.contains("7 days ago") && text.contains("released"));
         assert!(text.contains("undone"));
         assert!(render_history(&[], now, Style::plain()).contains("Nothing has been removed yet."));
+
+        // Rows fit the width, and an id with a suffix keeps the columns in line.
+        let mut runs = runs.to_vec();
+        runs.push(run(
+            "20261128-153045-1",
+            8 * 86_400,
+            RunState::Held,
+            ItemStatus::Held,
+        ));
+        let style = Style::plain();
+        let text = render_history(&runs, now, style);
+        let rows: Vec<&str> = text.lines().filter(|l| l.starts_with("  2026")).collect();
+        assert_eq!(rows.len(), 4, "{text}");
+        let size_ends: Vec<Option<usize>> = rows.iter().map(|row| row.find(" GB")).collect();
+        assert!(size_ends.iter().all(|at| *at == size_ends[0]), "{text}");
+        assert!(text.lines().all(|l| columns(l) <= style.width), "{text}");
     }
 
     #[test]

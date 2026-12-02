@@ -85,5 +85,5 @@ The two settings the install script reads work here as well:
 - The checksum proves the download arrived as it was published. It is fetched from the same place as the download, so it does not prove who published it. Releases are not signed yet.
 - `curl` is looked for at `/usr/bin/curl` and `/bin/curl`, and `tar` in the same two folders; on Windows both are taken from `System32`. A system that keeps them elsewhere cannot use this command.
 - Only releases that are published can be installed: macOS and Linux on arm64 and x86-64, and Windows on x86-64. On Linux the release is the statically linked build, whatever your copy was.
-- Tried on macOS only. On Windows a running program cannot be overwritten, so the old `dkit.exe` is renamed to `dkit.exe.old` first and the new one takes its name; the old file stays until the next update. That path has not been run on a real Windows machine.
+- Tried on macOS, and on Linux (arm64, in an Ubuntu container) against local release files, with the install script too. On Windows a running program cannot be overwritten, so the old `dkit.exe` is renamed to `dkit.exe.old` first and the new one takes its name; the old file stays until the next update. That path has not been run on a real Windows machine.
 - An assistant cannot do this for you: there is no MCP tool for it.
