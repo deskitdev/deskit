@@ -11,6 +11,13 @@
 //! name carries the app's identifier. Anything found by the app's display
 //! name alone is shown but never selected, because names collide.
 //!
+//! An app that belongs to another account, root included, cannot be moved by
+//! the person running this, so it is listed as blocked. When that is its one
+//! obstacle it is marked [`App::needs_admin`], and a caller that makes the
+//! bundle the person's first may plan it with [`Owner::Any`]. [`execute`]
+//! does not take that on trust: it refuses any bundle that is not the
+//! person's at the moment it would move it.
+//!
 //! Several apps can be removed in one go ([`plan_several`]). Each is planned
 //! exactly as it would be alone, with every other installed app counted as
 //! installed, the ones leaving with it included. So nothing is attributed to
@@ -29,7 +36,7 @@ use serde::Serialize;
 
 use crate::env::{Env, below, real_path};
 use crate::fsutil::measure;
-use crate::held::{Hold, Outcome, Recovery, Store, Target, execute_checked, unmoved};
+use crate::held::{Hold, Outcome, Recovery, Store, Target, execute_checked, owner_of, unmoved};
 use crate::plist;
 use crate::{Error, Result};
 
@@ -65,6 +72,21 @@ pub struct App {
     pub path: PathBuf,
     /// Why this app cannot be removed by Deskit, if it cannot.
     pub blocked: Option<String>,
+    /// The app's one obstacle is that its bundle belongs to another account,
+    /// such as root for an app installed for all users. `blocked` is set as
+    /// well. False for an app of macOS or a running app, whoever owns it.
+    pub needs_admin: bool,
+}
+
+/// Whose bundles a plan may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// Only bundles that belong to the person: [`plan`] and [`plan_several`].
+    Mine,
+    /// Also a bundle whose one obstacle is its owner ([`App::needs_admin`]),
+    /// planned as if it were the person's. It is for a caller that makes the
+    /// bundle the person's before [`execute`], which refuses it otherwise.
+    Any,
 }
 
 /// How an entry was tied to the app.
@@ -187,13 +209,18 @@ fn read_app(path: &Path, env: &Env, running: &[PathBuf]) -> Option<App> {
     if !valid_id(&bundle_id) {
         return None;
     }
-    let blocked = blocked(path, &bundle_id, &meta, env, running);
+    let (blocked, needs_admin) = match obstacle(path, &bundle_id, &meta, env, running) {
+        Some(Obstacle::Owner) => (Some(OWNER_REASON.to_string()), true),
+        Some(Obstacle::Other(reason)) => (Some(reason.to_string()), false),
+        None => (None, false),
+    };
     Some(App {
         name,
         version: plist::value(&info, "CFBundleShortVersionString"),
         bundle_id,
         path: path.to_path_buf(),
         blocked,
+        needs_admin,
     })
 }
 
@@ -210,43 +237,48 @@ fn valid_id(id: &str) -> bool {
         })
 }
 
-/// Why Deskit will not remove this app, if it will not.
-fn blocked(
+/// The reason given for an app whose owner is its one obstacle. What to do
+/// about that is the caller's to say, so the reason does not.
+const OWNER_REASON: &str = "was installed for all users and needs an administrator to remove";
+
+/// What stands in the way of removing an app.
+enum Obstacle {
+    /// The bundle belongs to another account, and nothing else is in the way.
+    Owner,
+    /// Anything else, which no one may lift here.
+    Other(&'static str),
+}
+
+/// Why Deskit will not remove this app, if it will not. The checks run in
+/// this order so that [`Obstacle::Owner`] is only ever the one obstacle.
+fn obstacle(
     path: &Path,
     bundle_id: &str,
     meta: &fs::Metadata,
     env: &Env,
     running: &[PathBuf],
-) -> Option<String> {
+) -> Option<Obstacle> {
     if bundle_id.starts_with("com.apple.") {
-        return Some("is part of macOS".into());
+        return Some(Obstacle::Other("is part of macOS"));
     }
     if running.iter().any(|program| program.starts_with(path)) {
-        return Some("is running; quit it first".into());
+        return Some(Obstacle::Other("is running; quit it first"));
     }
-    if !owned_by_user(meta, env) {
-        return Some(
-            "was installed for all users and needs an administrator to remove; \
-             Deskit does not ask for administrator rights"
-                .into(),
-        );
+    if !owned_by_user(path, meta, env) {
+        return Some(Obstacle::Owner);
     }
     None
 }
 
 /// Whether the bundle belongs to the person whose home this is. Moving a
 /// folder that belongs to someone else is refused by the system anyway.
-#[cfg(unix)]
-fn owned_by_user(meta: &fs::Metadata, env: &Env) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    env.home
-        .metadata()
-        .is_ok_and(|home| home.uid() == meta.uid())
-}
-
-#[cfg(not(unix))]
-fn owned_by_user(_meta: &fs::Metadata, _env: &Env) -> bool {
-    true
+/// A system without owners has nothing to refuse.
+fn owned_by_user(path: &Path, meta: &fs::Metadata, env: &Env) -> bool {
+    let Some(owner) = owner_of(path, meta) else {
+        return true;
+    };
+    let home = env.home.metadata().ok();
+    home.and_then(|home| owner_of(&env.home, &home)) == Some(owner)
 }
 
 /// Finds the one app `query` means: its name, its bundle identifier or its
@@ -317,7 +349,17 @@ pub struct Several {
 /// entry that could belong to another app is not attributed to this one
 /// just because that other app is being removed as well.
 pub fn plan_several(chosen: &[App], all: &[App], env: &Env) -> Several {
-    let mut plans: Vec<Plan> = chosen.iter().map(|app| plan(app, all, env)).collect();
+    plan_several_for(chosen, all, env, Owner::Mine)
+}
+
+/// [`plan_several`], with `owner` saying whose bundles may be taken. With
+/// [`Owner::Mine`] it is [`plan_several`]; with [`Owner::Any`] an app that
+/// [needs an administrator](App::needs_admin) is planned like any other.
+pub fn plan_several_for(chosen: &[App], all: &[App], env: &Env, owner: Owner) -> Several {
+    let mut plans: Vec<Plan> = chosen
+        .iter()
+        .map(|app| plan_for(app, all, env, owner))
+        .collect();
 
     // An entry two different apps both lay claim to belongs to neither for
     // certain, so it stays. The rules above should never produce one; this
@@ -404,9 +446,11 @@ impl Several {
     }
 
     /// The apps among these that cannot be removed, each with the reason.
+    /// An app planned with [`Owner::Any`] despite its owner is not one.
     pub fn blocked(&self) -> Vec<(&App, &str)> {
         self.apps
             .iter()
+            .filter(|plan| !plan.takes_the_app())
             .filter_map(|plan| Some((&plan.app, plan.app.blocked.as_deref()?)))
             .collect()
     }
@@ -417,6 +461,14 @@ impl Several {
 /// `others` are the other installed apps: an entry that could belong to one
 /// of them is not attributed to this one.
 pub fn plan(app: &App, others: &[App], env: &Env) -> Plan {
+    plan_for(app, others, env, Owner::Mine)
+}
+
+/// [`plan`], with `owner` saying whose bundles may be taken. With
+/// [`Owner::Any`] an app that [needs an administrator](App::needs_admin) is
+/// planned as removable, its files selected as for any app; an app blocked
+/// for any other reason still has nothing selected.
+pub fn plan_for(app: &App, others: &[App], env: &Env, owner: Owner) -> Plan {
     let mut plan = Plan {
         app: app.clone(),
         total_bytes: 0,
@@ -424,13 +476,15 @@ pub fn plan(app: &App, others: &[App], env: &Env) -> Plan {
         items: Vec::new(),
         unreadable: Vec::new(),
     };
-    let removable = app.blocked.is_none();
+    let removable = app.blocked.is_none() || (owner == Owner::Any && app.needs_admin);
     log::debug!(
-        "uninstall: planning {} ({}) at {}; blocked: {:?}",
+        "uninstall: planning {} ({}) at {}; blocked: {:?}; needs an administrator: {}; \
+         planned as removable: {removable}",
         app.name,
         app.bundle_id,
         app.path.display(),
-        app.blocked
+        app.blocked,
+        app.needs_admin
     );
     let mut add = |path: PathBuf, what: &'static str, matched: Match, recovery: Recovery| {
         let Ok(meta) = path.symlink_metadata() else {
@@ -504,6 +558,13 @@ pub fn plan(app: &App, others: &[App], env: &Env) -> Plan {
 }
 
 impl Plan {
+    /// Whether the app's bundle is among what is selected.
+    fn takes_the_app(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| item.matched == Match::App && item.selected)
+    }
+
     /// The selected items, the app first, ready to hand to [`execute`].
     pub fn selected_targets(&self) -> Vec<Target> {
         self.items
@@ -1442,6 +1503,213 @@ mod tests {
         assert_eq!((plan.item_count, plan.total_bytes), (0, 0));
     }
 
+    /// Pretends the bundles named are root's, for as long as the value
+    /// lives. A bundle of another user cannot be made without `sudo`, so the
+    /// owner is the one thing these tests do not make for real.
+    struct Roots;
+
+    impl Roots {
+        fn own(names: &[&str]) -> Self {
+            crate::held::pretend::roots_own(names);
+            Self
+        }
+    }
+
+    impl Drop for Roots {
+        fn drop(&mut self) {
+            crate::held::pretend::roots_own(&[]);
+        }
+    }
+
+    #[test]
+    fn needs_admin_is_set_only_when_the_owner_is_the_one_obstacle() {
+        let home = Home::new();
+        home.app("SystemApps", "Zoom", "us.example.zoom");
+        let busy = home.app("SystemApps", "Busy", "com.example.busy");
+        home.app("SystemApps", "Clock", "com.apple.clock");
+        home.app("Applications", "Notes", "org.sample.notes");
+        let _roots = Roots::own(&["Zoom.app", "Busy.app", "Clock.app"]);
+
+        let running = [busy.join("Contents/MacOS/Busy")];
+        let apps = list(&home.env(), &running).unwrap();
+
+        let seen: Vec<(&str, Option<&str>, bool)> = apps
+            .iter()
+            .map(|app| (app.name.as_str(), app.blocked.as_deref(), app.needs_admin))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                // Root's and running: quitting it is the person's to do first.
+                ("Busy", Some("is running; quit it first"), false),
+                // Root's and part of macOS: no one removes it here.
+                ("Clock", Some("is part of macOS"), false),
+                ("Notes", None, false),
+                (
+                    "Zoom",
+                    Some("was installed for all users and needs an administrator to remove"),
+                    true
+                ),
+            ]
+        );
+        // As `--json` gives it: still blocked, with the mark beside it.
+        let json = serde_json::to_value(&apps[3]).unwrap();
+        assert_eq!(
+            (&json["blocked"], &json["needs_admin"]),
+            (
+                &"was installed for all users and needs an administrator to remove".into(),
+                &true.into()
+            )
+        );
+    }
+
+    #[test]
+    fn owner_mine_plans_as_before_and_owner_any_selects_an_app_only_its_owner_blocks() {
+        let home = Home::new();
+        home.app("SystemApps", "Zoom", "us.example.zoom");
+        home.app("SystemApps", "Clock", "com.apple.clock");
+        home.app("SystemApps", "Chat", "com.example.chat");
+        for (path, len) in [
+            ("Library/Preferences/us.example.zoom.plist", 100),
+            ("Library/Caches/us.example.zoom/data", 9_000),
+            ("Library/Application Support/Zoom/x", 10),
+            ("Library/Preferences/com.apple.clock.plist", 10),
+            ("Library/Preferences/com.example.chat.plist", 10),
+        ] {
+            home.file(path, len);
+        }
+        let env = home.env();
+        let _roots = Roots::own(&["Zoom.app"]);
+        let apps = home.apps();
+        let named = ["Zoom".to_string(), "Clock".into(), "Chat".into()];
+        let chosen = find_all(&named, &apps).unwrap();
+        let zoom = &chosen[0];
+        assert!(zoom.needs_admin);
+
+        // Mine is what plan and plan_several have always done.
+        for app in &chosen {
+            assert_eq!(
+                format!("{:?}", plan(app, &apps, &env)),
+                format!("{:?}", plan_for(app, &apps, &env, Owner::Mine)),
+                "{}",
+                app.name
+            );
+        }
+        let mine = plan_several_for(&chosen, &apps, &env, Owner::Mine);
+        assert_eq!(
+            format!("{mine:?}"),
+            format!("{:?}", plan_several(&chosen, &apps, &env))
+        );
+        assert!(mine.apps[0].items.iter().all(|item| !item.selected));
+        let blocked: Vec<&str> = mine
+            .blocked()
+            .iter()
+            .map(|(app, _)| app.name.as_str())
+            .collect();
+        assert_eq!(blocked, ["Zoom", "Clock"]);
+
+        // Any plans Zoom as it would plan an app of the person's own.
+        let any = plan_several_for(&chosen, &apps, &env, Owner::Any);
+        let selected = |plan: &Plan| -> Vec<(String, Match)> {
+            plan.items
+                .iter()
+                .filter(|item| item.selected)
+                .map(|item| (relative(&home, &item.path), item.matched))
+                .collect()
+        };
+        let mut taken = selected(&any.apps[0]);
+        taken.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            taken,
+            [
+                ("Library/Caches/us.example.zoom".to_string(), Match::Id),
+                (
+                    "Library/Preferences/us.example.zoom.plist".to_string(),
+                    Match::Id
+                ),
+                ("SystemApps/Zoom.app".to_string(), Match::App),
+            ]
+        );
+        // Found by name is still never selected, and Zoom is still marked.
+        assert!(
+            any.apps[0]
+                .items
+                .iter()
+                .any(|item| item.matched == Match::Name)
+        );
+        assert!(any.apps[0].app.blocked.is_some() && any.apps[0].app.needs_admin);
+        // An app of macOS stays blocked whatever the owner policy.
+        assert!(selected(&any.apps[1]).is_empty());
+        assert_eq!(selected(&any.apps[2]), selected(&mine.apps[2]));
+        let blocked: Vec<&str> = any
+            .blocked()
+            .iter()
+            .map(|(app, _)| app.name.as_str())
+            .collect();
+        assert_eq!(blocked, ["Clock"]);
+        assert_eq!(
+            any.item_count,
+            any.apps.iter().map(|plan| plan.item_count).sum::<u64>()
+        );
+        assert_eq!(any.apps[0].item_count, 3);
+
+        // Once the bundle is the person's, Mine plans exactly what Any did.
+        drop(_roots);
+        let apps = home.apps();
+        let zoom_now = find("Zoom", &apps).unwrap();
+        assert!(zoom_now.blocked.is_none() && !zoom_now.needs_admin);
+        assert_eq!(
+            selected(&plan(&zoom_now, &apps, &env)),
+            selected(&plan_for(zoom, &apps, &env, Owner::Any))
+        );
+    }
+
+    #[test]
+    fn a_bundle_that_is_still_roots_is_never_moved_whatever_the_plan_said() {
+        let home = Home::new();
+        let bundle = home.app("SystemApps", "Zoom", "us.example.zoom");
+        let settings = home.file("Library/Preferences/us.example.zoom.plist", 100);
+        let env = home.env();
+        let roots = Roots::own(&["Zoom.app"]);
+        let apps = home.apps();
+        let targets = plan_several_for(&apps, &apps, &env, Owner::Any).selected_targets();
+        assert_eq!(targets.len(), 2);
+
+        let outcome = execute(
+            &targets,
+            &env,
+            &store(&home),
+            Hold::Everything,
+            SystemTime::now(),
+        )
+        .unwrap();
+
+        let reasons: Vec<&str> = outcome.failed.iter().map(|f| f.reason.as_str()).collect();
+        assert_eq!(
+            reasons,
+            [
+                "was installed for all users and needs an administrator to remove",
+                "its app is still installed",
+            ]
+        );
+        assert_eq!(outcome.moved_count, 0);
+        assert!(bundle.join("Contents/Info.plist").exists() && settings.exists());
+
+        // Made the person's, the same plan goes through, as one run.
+        drop(roots);
+        let outcome = execute(
+            &targets,
+            &env,
+            &store(&home),
+            Hold::Everything,
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+        assert_eq!(outcome.moved_count, 2);
+        assert!(!bundle.exists() && !settings.exists());
+    }
+
     #[test]
     fn the_keep_list_and_links_are_left_out() {
         let home = Home::new();
@@ -1492,6 +1760,7 @@ mod tests {
             version: None,
             path: PathBuf::from("/Applications/Other.app"),
             blocked: None,
+            needs_admin: false,
         };
         let others = [other("com.example.chat.pro")];
         let id = "com.example.chat";

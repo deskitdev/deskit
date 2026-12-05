@@ -107,7 +107,7 @@ These limits are in the code and no rule can lift them:
 - **Clean** only reaches your home and temp folders. Documents, Desktop, Downloads, Pictures, keys and credentials, app settings and app data are protected, along with any folder that contains them. See [`guard.rs`](crates/core/src/clean/guard.rs).
 - **Purge** only takes a folder with a known name that still has proof a tool made it, such as `node_modules` next to a `package.json`. It leaves folders a cloud service keeps in sync alone, since removing something there removes it on your other devices. See [`purge/`](crates/core/src/purge).
 - **Installers** only takes an ordinary file at the top of Downloads or Desktop whose name ends like an installer and whose content proves it is one. It is always held, never deleted at once. See [`installers/`](crates/core/src/installers).
-- **Uninstall** only takes an app bundle from an applications folder, and Library entries whose name carries that app's identifier. It never asks for administrator rights. See [`uninstall/`](crates/core/src/uninstall).
+- **Uninstall** only takes an app bundle from an applications folder, and Library entries whose name carries that app's identifier. `dkit` never asks for administrator rights. See [`uninstall/`](crates/core/src/uninstall).
 - Symbolic links are never followed or removed, every item is checked again at the moment it is moved, and nothing on your keep list is ever removed.
 
 ## AI assistants

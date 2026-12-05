@@ -326,7 +326,7 @@ impl Walk<'_> {
 
     /// The other user `path` belongs to, if it is not ours.
     fn foreign(&self, path: &Path, meta: &Metadata) -> Option<u32> {
-        let owner = pretend_owner(path).or_else(|| owner(meta));
+        let owner = owner_of(path, meta);
         match (owner, self.ours) {
             (Some(owner), Some(ours)) if owner != ours => Some(owner),
             _ => None,
@@ -394,6 +394,12 @@ fn flags(meta: &Metadata) -> u32 {
 #[cfg(not(target_os = "macos"))]
 fn flags(_meta: &Metadata) -> u32 {
     0
+}
+
+/// The user `path` belongs to, from its metadata, or the one a test
+/// pretends. `None` on a system without owners.
+pub(crate) fn owner_of(path: &Path, meta: &Metadata) -> Option<u32> {
+    pretend_owner(path).or_else(|| owner(meta))
 }
 
 #[cfg(unix)]

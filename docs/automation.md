@@ -250,14 +250,14 @@ The preview also has `looked_in`, which says how `roots` were chosen: `named` (f
 
 `dkit completion <shell>` prints a shell script, not JSON, whatever options are given. See [Completion](commands/completion.md).
 
-`dkit uninstall --list --json` prints an array of apps, each with `name`, `bundle_id`, `version`, `path` and `blocked` (`null`, or the reason it cannot be removed).
+`dkit uninstall --list --json` prints an array of apps, each with `name`, `bundle_id`, `version`, `path`, `blocked` (`null`, or the reason it cannot be removed) and `needs_admin` (`true` when the one reason is that the app belongs to another account, such as an app installed for all users; `blocked` is set as well, and `dkit` does not ask for administrator rights).
 
 `dkit uninstall <app> --dry-run --json`
 
 ```json
 {
   "dry_run": true,
-  "app": { "name": "Chat", "bundle_id": "com.example.chat", "version": "3.1", "path": "/Applications/Chat.app", "blocked": null },
+  "app": { "name": "Chat", "bundle_id": "com.example.chat", "version": "3.1", "path": "/Applications/Chat.app", "blocked": null, "needs_admin": false },
   "total_bytes": 412000000,
   "item_count": 3,
   "items": [
@@ -280,8 +280,8 @@ With more than one app named, the preview has a different shape: the same object
   "total_bytes": 520000000,
   "item_count": 5,
   "apps": [
-    { "app": { "name": "Chat", "bundle_id": "com.example.chat", "version": "3.1", "path": "/Applications/Chat.app", "blocked": null }, "total_bytes": 412000000, "item_count": 3, "items": [], "unreadable": [] },
-    { "app": { "name": "Notes", "bundle_id": "org.sample.notes", "version": "1.4", "path": "/Applications/Notes.app", "blocked": null }, "total_bytes": 108000000, "item_count": 2, "items": [], "unreadable": [] }
+    { "app": { "name": "Chat", "bundle_id": "com.example.chat", "version": "3.1", "path": "/Applications/Chat.app", "blocked": null, "needs_admin": false }, "total_bytes": 412000000, "item_count": 3, "items": [], "unreadable": [] },
+    { "app": { "name": "Notes", "bundle_id": "org.sample.notes", "version": "1.4", "path": "/Applications/Notes.app", "blocked": null, "needs_admin": false }, "total_bytes": 108000000, "item_count": 2, "items": [], "unreadable": [] }
   ]
 }
 ```

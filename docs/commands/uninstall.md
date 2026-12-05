@@ -63,7 +63,7 @@ Press `f` in the confirmation, or pass `--release` with `--yes`, to free everyth
 |---|---|
 | part of macOS | Apple's own apps (`com.apple.*`). The system protects them too. |
 | running | Quit the app first. Deskit does not quit apps for you. |
-| needs an administrator | The app was installed for all users. Deskit never asks for administrator rights; remove it from Finder. |
+| needs an administrator | The app was installed for all users. `dkit` never asks for administrator rights; remove it from Finder. |
 
 ## What uninstall never does
 
@@ -73,7 +73,7 @@ These limits are built into the program:
 - **Only entries directly inside the Library folders listed above**, and only when their name carries the app's identifier. Never anything inside Documents, Desktop, Mail, Keychains or any other folder.
 - **Never another installed app's files.** If `com.example.chat.pro` is installed, files named for it are not taken as part of `com.example.chat`. That holds when both are removed in one run: each still counts as installed while the other is planned and moved.
 - **Never an app's files while the app stays.** If the app itself cannot be moved, its settings and data are left where they are.
-- **No administrator rights, ever.**
+- **`dkit` never asks for administrator rights.**
 - **Your [keep list](keep.md) is respected**, and symbolic links are never followed or removed.
 - **Everything is checked twice**: when planning, and again at the moment each item is moved, including that the bundle is still the app you previewed.
 

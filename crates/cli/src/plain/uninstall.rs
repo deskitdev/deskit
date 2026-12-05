@@ -10,14 +10,25 @@ use deskit_core::uninstall::{App, Item, Match, Plan, Several};
 use super::{Style, columns, dir_mark, plural, squeeze, squeeze_start, tilde};
 
 /// The reason an app is blocked, cut down to fit beside its name.
-fn short_reason(reason: &str) -> &str {
-    if reason.contains("administrator") {
-        "needs an administrator"
-    } else if reason.contains("running") {
-        "running"
-    } else {
-        reason.strip_prefix("is ").unwrap_or(reason)
+fn short_reason(app: &App) -> &str {
+    match app.blocked.as_deref() {
+        None => "",
+        Some(_) if app.needs_admin => "needs an administrator",
+        Some(reason) if reason.contains("running") => "running",
+        Some(reason) => reason.strip_prefix("is ").unwrap_or(reason),
     }
+}
+
+/// Why `app` cannot be removed, as `dkit` says it after the app's name:
+/// the engine's reason, and for an app only an administrator could remove,
+/// that `dkit` does not ask for that and what to do instead.
+pub fn why_not(app: &App) -> Option<String> {
+    let reason = app.blocked.as_deref()?;
+    Some(if app.needs_admin {
+        format!("{reason}; dkit does not ask for administrator rights, so remove it from Finder")
+    } else {
+        reason.to_string()
+    })
 }
 
 pub fn render_apps(apps: &[App], style: Style) -> String {
@@ -53,7 +64,7 @@ pub fn render_apps(apps: &[App], style: Style) -> String {
         let name = squeeze(&app.name, name_width);
         let pad = " ".repeat(name_width - columns(&name));
         let version = app.version.as_deref().unwrap_or("");
-        let reason = app.blocked.as_deref().map(short_reason).unwrap_or("");
+        let reason = short_reason(app);
         // 2 indent + name + 2 + 10 version + 2 + id + 2 + reason.
         let room = style
             .width
@@ -181,7 +192,7 @@ fn app_section(o: &mut String, plan: &Plan, home: &Path, style: Style) {
         style.dim(&format!(" · {}", app.bundle_id))
     );
 
-    if let Some(reason) = &app.blocked {
+    if let Some(reason) = why_not(app) {
         let text = format!("Cannot be removed: {} {reason}.", app.name);
         for line in super::clean::wrap(&text, style.width.saturating_sub(4)) {
             let _ = writeln!(o, "  {}", style.warn(&line));
@@ -257,6 +268,8 @@ mod tests {
 
     const MB: u64 = deskit_core::format::BASE.pow(2);
 
+    const OWNER: &str = "was installed for all users and needs an administrator to remove";
+
     fn app(name: &str, id: &str, blocked: Option<&str>) -> App {
         App {
             name: name.into(),
@@ -264,6 +277,7 @@ mod tests {
             version: Some("2.5".into()),
             path: PathBuf::from(format!("/Applications/{name}.app")),
             blocked: blocked.map(str::to_string),
+            needs_admin: blocked == Some(OWNER),
         }
     }
 
@@ -401,13 +415,19 @@ mod tests {
     fn a_blocked_app_says_why_and_promises_nothing() {
         let plan = sample(Some("is running; quit it first"));
         let text = render(&plan, Path::new("/home/sam"), Style::plain());
-        let long = sample(Some(
-            "was installed for all users and needs an administrator to remove; Deskit does \
-             not ask for administrator rights",
-        ));
+        let long = sample(Some(OWNER));
         let wrapped = render(&long, Path::new("/home/sam"), Style::plain());
         assert!(wrapped.lines().all(|l| columns(l) <= 80), "{wrapped}");
-        assert!(wrapped.contains("administrator rights."));
+        // The engine says what is in the way; dkit says it will not ask.
+        let joined = wrapped.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            joined.contains(
+                "Cannot be removed: Chat was installed for all users and needs an \
+                 administrator to remove; dkit does not ask for administrator rights, so \
+                 remove it from Finder."
+            ),
+            "{wrapped}"
+        );
         assert!(text.contains("Cannot be removed: Chat is running; quit it first."));
         assert!(!text.contains("can be freed") && !text.contains("would be held"));
         assert!(text.contains("The app"));
@@ -421,7 +441,7 @@ mod tests {
             app(
                 "Shared Tool With A Very Long Name Indeed",
                 "com.example.a-very-long-identifier.that-goes-on.and-on.tool",
-                Some("was installed for all users and needs an administrator to remove"),
+                Some(OWNER),
             ),
             app(
                 "Player",
@@ -436,6 +456,13 @@ mod tests {
         assert!(text.contains("part of macOS"));
         assert!(text.contains("needs an administrator") && text.contains("running"));
         assert!(text.contains("dkit uninstall <app> --dry-run"));
+        // The short reason comes from the mark, not from the wording.
+        assert_eq!(short_reason(&apps[2]), "needs an administrator");
+        assert_eq!(short_reason(&apps[3]), "running");
+        assert_eq!(short_reason(&apps[0]), "part of macOS");
+        assert_eq!(short_reason(&apps[1]), "");
+        assert_eq!(why_not(&apps[1]), None);
+        assert_eq!(why_not(&apps[0]).as_deref(), Some("is part of macOS"));
         assert!(text.lines().all(|l| columns(l) <= style.width), "{text}");
         assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
         assert!(render_apps(&[], style).contains("No apps found."));

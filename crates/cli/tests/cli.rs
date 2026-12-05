@@ -712,6 +712,10 @@ fn uninstall_previews_removes_an_app_with_its_files_and_undoes_it() {
     let listed = json(with_apps(&["uninstall", "--list", "--json"]));
     assert_eq!(listed.as_array().unwrap().len(), 1, "{listed:#}");
     assert_eq!(listed[0]["bundle_id"], "com.example.chat");
+    assert_eq!(
+        (&listed[0]["blocked"], &listed[0]["needs_admin"]),
+        (&Value::Null, &false.into())
+    );
 
     let preview = json(with_apps(&["uninstall", "chat", "--dry-run", "--json"]));
     assert_eq!(

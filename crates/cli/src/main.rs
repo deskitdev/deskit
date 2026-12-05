@@ -965,7 +965,10 @@ fn run_uninstall(mode: Mode, args: UninstallArgs) -> Result<()> {
     if !blocked.is_empty() {
         let reasons: Vec<String> = blocked
             .iter()
-            .map(|(app, reason)| format!("{} cannot be removed: it {reason}.", app.name))
+            .filter_map(|(app, _)| {
+                let reason = plain::uninstall::why_not(app)?;
+                Some(format!("{} cannot be removed: it {reason}.", app.name))
+            })
             .collect();
         anyhow::bail!("{} Nothing was changed.", reasons.join(" "));
     }

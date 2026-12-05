@@ -21,8 +21,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::delete::delete_tree;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use self::delete::pretend;
 pub use self::delete::{Refusal, Refused};
+pub(crate) use self::delete::{delete_tree, owner_of};
 pub use self::keep::{KeepList, full_path};
 pub use self::store::{
     HOLD_PERIOD, HeldItem, ItemStatus, Leftover, Manifest, Released, RunState, Store,

@@ -239,6 +239,7 @@ mod tests {
             version: Some("1.2".into()),
             path: PathBuf::from(format!("/Applications/{name}.app")),
             blocked: blocked.map(str::to_string),
+            needs_admin: false,
         }
     }
 

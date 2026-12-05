@@ -1085,6 +1085,7 @@ mod tests {
                 version: None,
                 path: PathBuf::from("/Applications/Chat.app"),
                 blocked: None,
+                needs_admin: false,
             },
             total_bytes: 7 * GB,
             item_count: 4,

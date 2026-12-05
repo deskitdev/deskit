@@ -899,7 +899,7 @@ fn apps(env: &Env) -> Result<Value> {
                 "version": app.version,
                 "path": app.path,
                 "can_be_removed": app.blocked.is_none(),
-                "why_not": app.blocked,
+                "why_not": crate::plain::uninstall::why_not(app),
             })
         })
         .collect();
@@ -935,7 +935,7 @@ fn uninstall_preview(args: &Args, env: &Env, plans: &mut Plans) -> Result<Value>
         "plan_token": token,
         "plan_expires_in_seconds": plans.lifetime.as_secs(),
         "app": { "name": app.name, "bundle_id": app.bundle_id, "version": app.version },
-        "cannot_be_removed_because": app.blocked,
+        "cannot_be_removed_because": crate::plain::uninstall::why_not(&app),
         "total_bytes": plan.total_bytes,
         "total": format::bytes(plan.total_bytes),
         "item_count": plan.item_count,
