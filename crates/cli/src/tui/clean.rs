@@ -1519,7 +1519,8 @@ mod tests {
     #[test]
     fn the_list_measures_an_off_rule_with_the_planner_on_its_own_thread() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().canonicalize().unwrap();
+        // Not `canonicalize`: on Windows its `\\?\` form matches no rule's path.
+        let home = deskit_core::env::real_path(dir.path()).unwrap();
         let file = |relative: &str| {
             let path = home.join(relative);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

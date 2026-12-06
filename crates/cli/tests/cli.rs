@@ -280,7 +280,12 @@ fn clean_previews_then_frees_what_rebuilds_itself() {
 #[test]
 fn a_preview_finds_rules_that_are_off_and_measures_them_only_when_asked() {
     let home = Home::new();
-    home.file(".npm/_cacache/index-v5/x", 40_000);
+    let cache = if cfg!(windows) {
+        "AppData/Local/npm-cache/_cacache/index-v5/x"
+    } else {
+        ".npm/_cacache/index-v5/x"
+    };
+    home.file(cache, 40_000);
     let npm = |preview: &serde_json::Value| {
         preview["groups"]
             .as_array()
@@ -311,7 +316,7 @@ fn a_preview_finds_rules_that_are_off_and_measures_them_only_when_asked() {
     assert_eq!(sized["total_bytes"], 0);
     let text = home.ok(&["clean", "--dry-run", "--sizes"]);
     assert!(!text.contains("--sizes measures them"), "{text}");
-    assert!(home.exists(".npm/_cacache/index-v5/x"));
+    assert!(home.exists(cache));
 }
 
 /// Every path under `dir` with its length, to prove a command changed nothing.
@@ -341,7 +346,10 @@ fn clean_dry_run_json_always_has_notes_and_changes_nothing() {
         .join("Library/Group Containers/HUAQ24HBR6.dev.orbstack/data/data.img.raw");
     fs::create_dir_all(image.parent().unwrap()).unwrap();
     let file = fs::File::create(&image).unwrap();
-    file.set_len(40 * 1024 * 1024 * 1024).unwrap();
+    // Sparse where the filesystem makes it so by itself; NTFS writes the
+    // whole length, and no place is known off macOS anyway.
+    let length: u64 = if cfg!(unix) { 40 << 30 } else { 1 << 20 };
+    file.set_len(length).unwrap();
     drop(file);
     home.file(
         "Library/Group Containers/HUAQ24HBR6.dev.orbstack/data/README.txt",

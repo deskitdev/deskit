@@ -72,6 +72,9 @@ fn a_place_that_is_absent_gives_no_note() {
     assert!(home.notes().notes.is_empty());
 }
 
+// NTFS makes a file sparse only when asked, so a 50 GB length is 50 GB
+// written there: the image's places are macOS's in any case.
+#[cfg(unix)]
 #[test]
 fn a_sparse_disk_image_is_counted_by_what_it_holds_on_disk_not_its_length() {
     let home = Home::new();
