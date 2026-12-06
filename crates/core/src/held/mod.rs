@@ -135,6 +135,7 @@ pub(crate) fn execute_checked(
         return Ok(outcome);
     }
 
+    store.forget_scans();
     let id = store.create_run(now)?;
     let mut manifest = Manifest {
         id: id.clone(),
@@ -283,6 +284,7 @@ pub fn restore_only(
         RunState::Released => return Err(Error::RunFinished(manifest.id, "released")),
     }
 
+    store.forget_scans();
     let guard = Guard::new(env);
     let id = manifest.id.clone();
     // What is in the run folder is the truth, whatever the record says: a

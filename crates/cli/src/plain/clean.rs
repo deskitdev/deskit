@@ -4,6 +4,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use deskit_core::clean::notes::{Note, Notes};
 use deskit_core::clean::{Group, Plan, Rule};
 use deskit_core::format;
 use deskit_core::held::{HOLD_PERIOD, Hold, Recovery};
@@ -18,12 +19,24 @@ pub struct Context<'a> {
     pub elapsed: Option<Duration>,
     /// The disk the home folder is on, to show free space before and after.
     pub disk: Option<&'a Disk>,
+    /// What clean leaves to other tools, when it was looked for.
+    pub notes: Option<&'a Notes>,
 }
 
 const ITEMS_SHOWN: usize = 5;
 const ITEM_BAR: usize = 14;
 /// Groups named in the summary bar before the rest are lumped together.
 const LEGEND_GROUPS: usize = 5;
+/// The short table of notes lists those of this size or more, at most
+/// `NOTES_SHOWN` of them: what is smaller is not worth a person's attention
+/// in a preview, and stays in the JSON.
+const NOTE_FROM: u64 = deskit_core::format::BASE.pow(3);
+const NOTES_SHOWN: usize = 6;
+/// Columns kept for a note's command or menu path however long its title.
+const HANDLER_ROOM: usize = 20;
+/// A rule not included gets a line naming its tool's own command from this
+/// size up: below it the gentler way saves too little to mention.
+const OWN_CLEANUP_FROM: u64 = deskit_core::format::BASE.pow(3);
 
 pub fn render(plan: &Plan, ctx: &Context, style: Style) -> String {
     let mut out = String::new();
@@ -83,6 +96,10 @@ pub fn render(plan: &Plan, ctx: &Context, style: Style) -> String {
         );
     }
 
+    if let Some(notes) = ctx.notes {
+        also_on_this_disk(o, notes, style);
+    }
+
     let mut hint = |command: &str, what: &str| {
         let _ = writeln!(
             o,
@@ -98,6 +115,13 @@ pub fn render(plan: &Plan, ctx: &Context, style: Style) -> String {
     // Clean never looks inside projects, where much of a developer's
     // reclaimable space is. Looking is a scan of its own, so only point at it.
     hint("dkit purge --dry-run", "build folders in old projects");
+    // Not sized here either: reading Downloads and Desktop makes macOS ask
+    // the terminal for permission, which a clean preview must not cause.
+    hint(
+        "dkit installers --dry-run",
+        "installer files in Downloads and Desktop",
+    );
+    hint("dkit analyze ~", "what is using the disk, folder by folder");
     out
 }
 
@@ -378,7 +402,11 @@ fn off_by_default(o: &mut String, plan: &Plan, style: Style) {
     if groups.is_empty() {
         return;
     }
-    groups.sort_by_key(|g| std::cmp::Reverse(g.bytes));
+    // Without sizes they stay in rule-file order, which groups related rules.
+    let measured = groups.iter().all(|g| g.measured);
+    if measured {
+        groups.sort_by_key(|g| std::cmp::Reverse(g.bytes));
+    }
     let (title, note) = ("Not included", "add with --include <rule>");
     let _ = writeln!(
         o,
@@ -392,24 +420,118 @@ fn off_by_default(o: &mut String, plan: &Plan, style: Style) {
         .map(|g| columns(&g.rule_id))
         .max()
         .unwrap_or(0);
+    // Where the id starts: after the size column, or at the indent.
+    let lead = if measured { 13 } else { 4 };
     for group in groups {
         // The name gives way first: the id and what it costs must stay whole.
         let cost = columns(recovery_text(group.recovery));
-        let room = style.width.saturating_sub(15 + id_width + 3 + cost);
+        let room = style.width.saturating_sub(lead + 2 + id_width + 3 + cost);
         let name = if columns(&group.name) > room && room > 1 {
             let kept: String = group.name.chars().take(room - 1).collect();
             format!("{kept}…")
         } else {
             group.name.clone()
         };
+        let size = if group.measured {
+            format!("{:>9}  ", format::bytes(group.bytes))
+        } else {
+            "  ".to_string()
+        };
         let _ = writeln!(
             o,
-            "  {:>9}  {:<id_width$}  {}{}{}",
-            format::bytes(group.bytes),
+            "  {size}{:<id_width$}  {}{}{}",
             group.rule_id,
             name,
             style.dim(" · "),
             recovery(group.recovery, style)
+        );
+        // A gentler way is worth a line only where the rule is large, or
+        // where its size is not known.
+        if let Some(command) = &group.own_cleanup
+            && (!group.measured || group.bytes >= OWN_CLEANUP_FROM)
+        {
+            let text = format!("or `{command}`, which keeps what is still in use");
+            let _ = writeln!(
+                o,
+                "  {:lead$}{}",
+                "",
+                style.dim(&squeeze(&text, style.width.saturating_sub(lead + 2))),
+                lead = lead
+            );
+        }
+    }
+    if !measured {
+        let _ = writeln!(
+            o,
+            "    {}",
+            style.dim("Sizes not measured, to keep the preview quick · --sizes measures them")
+        );
+    }
+    let _ = writeln!(o);
+}
+
+/// Space clean leaves, each with who handles it. Never counted, never
+/// worded as space that can be freed: some of it is the person's data.
+fn also_on_this_disk(o: &mut String, notes: &Notes, style: Style) {
+    let large: Vec<&Note> = notes
+        .notes
+        .iter()
+        .filter(|note| note.bytes.is_some_and(|bytes| bytes >= NOTE_FROM))
+        .collect();
+    if large.is_empty() && notes.unfinished.is_empty() {
+        return;
+    }
+    let (title, aside) = ("Also on this disk", "clean leaves these · not counted");
+    let _ = writeln!(
+        o,
+        "  {}{}{}",
+        style.bold(title),
+        style.gap(title, aside),
+        style.dim(aside)
+    );
+    let shown = &large[..large.len().min(NOTES_SHOWN)];
+    let label = |note: &Note| match note.count {
+        Some(count) => format!("{}, {count}", note.title),
+        None => note.title.to_string(),
+    };
+    // 2 indent + 9 size + 2 + title + 2 = where the handler starts. The
+    // title gives way first, so the handler keeps at least a few words.
+    let title_width = shown
+        .iter()
+        .map(|n| columns(&label(n)))
+        .max()
+        .unwrap_or(0)
+        .min(style.width.saturating_sub(15 + HANDLER_ROOM));
+    for note in shown {
+        let handler = note.command.or(note.place).unwrap_or("");
+        let mut label = label(note);
+        if columns(&label) > title_width && title_width > 1 {
+            label = label.chars().take(title_width - 1).collect::<String>() + "…";
+        }
+        let room = style.width.saturating_sub(15 + title_width);
+        let _ = writeln!(
+            o,
+            "  {:>9}  {:<title_width$}  {}",
+            format::bytes(note.bytes.unwrap_or(0)),
+            label,
+            style.dim(&squeeze(handler, room))
+        );
+    }
+    let rest = notes.notes.len() - shown.len();
+    if rest > 0 {
+        let _ = writeln!(
+            o,
+            "  {:>9}  {}",
+            "",
+            style.dim(&format!("+ {rest} more · --json lists them"))
+        );
+    }
+    if !notes.unfinished.is_empty() {
+        let _ = writeln!(
+            o,
+            "  {:>9}  {}",
+            "",
+            style.dim("Some places were still being measured, so they are left out.")
         );
     }
     let _ = writeln!(o);
@@ -500,6 +622,15 @@ pub fn render_rules(rules: &[Rule], style: Style) -> String {
                 ))
             );
         }
+        if let Some(command) = &rule.own_cleanup {
+            let _ = writeln!(
+                out,
+                "    {}",
+                style.dim(&format!(
+                    "or `{command}`, which keeps what is still in use; dkit never runs it"
+                ))
+            );
+        }
     }
     out
 }
@@ -550,10 +681,12 @@ mod tests {
             category: Category::Caches,
             recovery,
             selected,
+            measured: true,
             bytes: sizes.iter().sum(),
             file_count: 3 * sizes.len() as u64,
             items,
             unreadable: Vec::new(),
+            own_cleanup: None,
         }
     }
 
@@ -608,6 +741,7 @@ mod tests {
             all,
             elapsed: Some(Duration::from_millis(9_840)),
             disk: None,
+            notes: None,
         }
     }
 
@@ -846,6 +980,298 @@ mod tests {
                 "{} wide: {line:?}",
                 columns(line)
             );
+        }
+    }
+
+    #[test]
+    fn rules_not_included_without_sizes_are_named_in_rule_order_with_their_cost() {
+        let mut plan = sample();
+        for group in plan.groups.iter_mut().filter(|g| !g.selected) {
+            group.measured = false;
+            group.bytes = 0;
+            for item in &mut group.items {
+                item.bytes = 0;
+            }
+        }
+        plan.groups.push(group(
+            "aaa-first-by-size",
+            "Would sort first",
+            Recovery::Download,
+            false,
+            &[0],
+        ));
+        plan.groups.last_mut().unwrap().measured = false;
+        let style = Style::plain();
+        let text = render(&plan, &ctx(false), style);
+        let position = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("missing {needle:?} in:\n{text}"))
+        };
+        assert!(
+            text.contains("\n    ide-caches         IDE caches · slow to rebuild"),
+            "{text}"
+        );
+        assert!(position("ide-caches") < position("aaa-first-by-size"));
+        assert!(
+            text.contains("Sizes not measured, to keep the preview quick · --sizes measures them")
+        );
+        // No size is shown for what was not measured, not even 0 B.
+        assert!(!text.contains("0 B"), "{text}");
+        assert!(text.lines().all(|l| columns(l) <= style.width), "{text}");
+        // The selected part is as before.
+        assert!(text.contains("11.1 GB can be freed"));
+    }
+
+    #[test]
+    fn the_hints_name_installers_and_analyze() {
+        let text = render(&sample(), &ctx(false), Style::plain());
+        let position = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("missing {needle:?} in:\n{text}"))
+        };
+        assert!(
+            text.contains("dkit installers --dry-run   installer files in Downloads and Desktop")
+        );
+        assert!(
+            text.contains("dkit analyze ~              what is using the disk, folder by folder")
+        );
+        assert!(position("dkit purge --dry-run") < position("dkit installers --dry-run"));
+        assert!(position("dkit installers --dry-run") < position("dkit analyze ~"));
+    }
+
+    #[test]
+    fn not_included_shows_a_tool_s_own_command_for_a_large_rule() {
+        let mut plan = sample();
+        let mut uv = group(
+            "uv-cache",
+            "uv package cache",
+            Recovery::Download,
+            false,
+            &[90 * GB],
+        );
+        uv.own_cleanup = Some("uv cache prune".into());
+        let mut pnpm = group(
+            "pnpm-store",
+            "pnpm package store",
+            Recovery::Download,
+            false,
+            &[500 * MB],
+        );
+        pnpm.own_cleanup = Some("pnpm store prune".into());
+        plan.groups.extend([uv, pnpm]);
+        let style = Style::plain();
+
+        let text = render(&plan, &ctx(false), style);
+        assert!(
+            text.contains("    90.0 GB  uv-cache    uv package cache · re-downloads when needed\n               or `uv cache prune`, which keeps what is still in use\n"),
+            "{text}"
+        );
+        // Under a gigabyte the gentler way is not worth the line.
+        assert!(!text.contains("pnpm store prune"), "{text}");
+        assert!(text.lines().all(|l| columns(l) <= style.width), "{text}");
+
+        // Not measured, the size is unknown, so the line is shown.
+        for group in plan.groups.iter_mut().filter(|g| !g.selected) {
+            group.measured = false;
+        }
+        let text = render(&plan, &ctx(false), style);
+        assert!(text.contains("pnpm store prune"), "{text}");
+        assert!(text.contains("\n      or `uv cache prune`"), "{text}");
+
+        // The rule list says it too, and that dkit does not run it.
+        let rules = deskit_core::clean::rules::parse(deskit_core::clean::rules::MACOS).unwrap();
+        let text = render_rules(&rules, style);
+        assert!(
+            text.contains(
+                "or `uv cache prune`, which keeps what is still in use; dkit never runs it"
+            )
+        );
+    }
+
+    fn note(id: &'static str, title: &'static str, bytes: Option<u64>, count: Option<u64>) -> Note {
+        Note {
+            id,
+            title,
+            bytes,
+            count,
+            paths: vec![PathBuf::from(format!("/home/sam/{id}"))],
+            handled_by: deskit_core::clean::notes::Handler::Tool,
+            command: Some("docker --context orbstack system df"),
+            place: None,
+            cost: "Some.",
+            why_no_size: bytes.is_none().then_some("could not be read"),
+        }
+    }
+
+    fn notes() -> Notes {
+        Notes {
+            notes: vec![
+                note("orbstack_disk", "OrbStack's disk", Some(64 * GB), None),
+                Note {
+                    command: None,
+                    place: Some("Help › Delete Leftover IDE Directories"),
+                    ..note(
+                        "jetbrains_settings",
+                        "JetBrains settings",
+                        Some(21 * GB),
+                        Some(13),
+                    )
+                },
+                Note {
+                    command: Some("pyenv uninstall <version>"),
+                    ..note(
+                        "pyenv_versions",
+                        "Python versions (pyenv)",
+                        Some(2 * GB),
+                        Some(2),
+                    )
+                },
+                note(
+                    "uv_python_versions",
+                    "Python versions (uv)",
+                    Some(135 * MB),
+                    Some(2),
+                ),
+                note("simulator_devices", "Simulator devices", None, None),
+            ],
+            unfinished: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn notes_come_after_not_included_and_before_the_hints() {
+        let notes = notes();
+        let context = Context {
+            notes: Some(&notes),
+            ..ctx(false)
+        };
+        let text = render(&sample(), &context, Style::plain());
+        let position = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("missing {needle:?} in:\n{text}"))
+        };
+        assert!(position("Not included") < position("Also on this disk"));
+        assert!(position("Also on this disk") < position("dkit clean --rules"));
+        assert!(
+            text.contains(
+                "Also on this disk                             clean leaves these · not counted"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "    64.0 GB  OrbStack's disk             docker --context orbstack system df"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "    21.0 GB  JetBrains settings, 13      Help › Delete Leftover IDE Directories"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("     2.0 GB  Python versions (pyenv), 2  pyenv uninstall <version>"),
+            "{text}"
+        );
+        // Never added to what can be freed.
+        assert!(text.contains("11.1 GB can be freed"));
+    }
+
+    #[test]
+    fn only_notes_of_a_gigabyte_or_more_are_in_the_short_table_and_six_at_most() {
+        let mut notes = notes();
+        let text = render(
+            &sample(),
+            &Context {
+                notes: Some(&notes),
+                ..ctx(false)
+            },
+            Style::plain(),
+        );
+        assert!(!text.contains("Python versions (uv)"), "{text}");
+        assert!(!text.contains("Simulator devices"), "{text}");
+        assert!(text.contains("+ 2 more · --json lists them"), "{text}");
+
+        const IDS: [&str; 8] = ["n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7"];
+        notes.notes = IDS
+            .iter()
+            .enumerate()
+            .map(|(i, id)| note(id, "Big", Some((10 - i as u64) * GB), None))
+            .collect();
+        let text = render(
+            &sample(),
+            &Context {
+                notes: Some(&notes),
+                ..ctx(false)
+            },
+            Style::plain(),
+        );
+        assert_eq!(text.matches("  Big  ").count(), 6, "{text}");
+        assert!(text.contains("+ 2 more · --json lists them"), "{text}");
+
+        notes.unfinished = vec!["jetbrains_settings"];
+        let text = render(
+            &sample(),
+            &Context {
+                notes: Some(&notes),
+                ..ctx(false)
+            },
+            Style::plain(),
+        );
+        assert!(text.contains("Some places were still being measured, so they are left out."));
+    }
+
+    #[test]
+    fn a_preview_with_no_notes_has_no_section() {
+        let small = Notes {
+            notes: vec![note(
+                "uv_python_versions",
+                "Python versions (uv)",
+                Some(135 * MB),
+                Some(2),
+            )],
+            unfinished: Vec::new(),
+        };
+        for notes in [None, Some(&Notes::default()), Some(&small)] {
+            let text = render(
+                &sample(),
+                &Context {
+                    notes,
+                    ..ctx(false)
+                },
+                Style::plain(),
+            );
+            assert!(!text.contains("Also on this disk"), "{text}");
+            assert!(!text.contains("more · --json lists them"), "{text}");
+        }
+    }
+
+    #[test]
+    fn note_lines_fit_the_width() {
+        let mut notes = notes();
+        notes.notes[0].title = "A title much longer than any place has today";
+        notes.notes[1].place =
+            Some("A very long way through the menus › that goes on › and on and on");
+        for width in [80, 60] {
+            let style = Style {
+                width,
+                ..Style::plain()
+            };
+            let text = render(
+                &sample(),
+                &Context {
+                    notes: Some(&notes),
+                    ..ctx(false)
+                },
+                style,
+            );
+            let section = &text[text.find("Also on this disk").unwrap()..];
+            let section = &section[..section.find("\n\n").unwrap()];
+            assert!(section.lines().count() >= 4, "{section}");
+            for line in section.lines() {
+                assert!(columns(line) <= width, "{} wide: {line:?}", columns(line));
+            }
         }
     }
 

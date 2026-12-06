@@ -6,6 +6,7 @@
 
 mod execute;
 pub(crate) mod guard;
+pub mod notes;
 mod pattern;
 pub mod rules;
 
@@ -29,10 +30,29 @@ pub struct Options {
     pub include: Vec<String>,
     /// Rule ids to leave out.
     pub skip: Vec<String>,
-    /// Do not look at rules that are not selected. Their groups come back
-    /// empty, which saves measuring folders nobody asked about: a large
-    /// off-by-default cache can take longer to measure than everything else.
-    pub selected_only: bool,
+    /// What to do with the rules that are not selected.
+    pub unselected: Unselected,
+}
+
+/// How far a plan goes with a rule that is not selected. Its items are never
+/// counted in the totals whichever is chosen; this only decides what the
+/// plan can say about them. A large off-by-default cache can take longer to
+/// measure than everything else together (two minutes on one developer's
+/// Mac, for `~/.cache/uv` and JetBrains' caches), so only a caller that
+/// shows their sizes should ask for them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Unselected {
+    /// Measure it as if it were selected, so its size can be shown.
+    #[default]
+    Measure,
+    /// Find what it would take, with every check a selected rule gets except
+    /// those that need a walk (its age limit and whether its app is
+    /// running), and measure nothing. Items come back with no size and the
+    /// group with `measured: false`. It takes a directory read or two per
+    /// rule, never a walk.
+    Find,
+    /// Do not look at it: its group comes back empty.
+    Skip,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -48,7 +68,7 @@ pub struct Plan {
     pub skipped: Vec<Skipped>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct Group {
     pub rule_id: String,
     pub name: String,
@@ -58,13 +78,21 @@ pub struct Group {
     /// False when the rule is off by default or was skipped; its items are
     /// listed but not counted in the plan totals.
     pub selected: bool,
+    /// False when the rule's items were not measured ([`Unselected::Find`]
+    /// and [`Unselected::Skip`]): then `bytes`, `file_count` and each item's
+    /// sizes are 0 and mean nothing, and the JSON says `null` for them.
+    /// Always true for a selected rule.
+    pub measured: bool,
     pub bytes: u64,
     pub file_count: u64,
-    /// Largest first.
+    /// Largest first; by path when not measured.
     pub items: Vec<Item>,
     /// Folders this rule covers that could not be opened, so anything in
     /// them is missing from `items`.
     pub unreadable: Vec<PathBuf>,
+    /// The rule's [`Rule::own_cleanup`]: the tool's own, gentler command, for
+    /// the person to type.
+    pub own_cleanup: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +101,64 @@ pub struct Item {
     pub bytes: u64,
     pub is_dir: bool,
     pub file_count: u64,
+}
+
+/// Written by hand so a size that was not measured is `null`, never 0: a
+/// reader of the JSON cannot tell a 0 that was measured from one that was not.
+impl Serialize for Group {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Shown<'a> {
+            rule_id: &'a str,
+            name: &'a str,
+            description: &'a str,
+            category: Category,
+            recovery: Recovery,
+            selected: bool,
+            measured: bool,
+            bytes: Option<u64>,
+            file_count: Option<u64>,
+            items: Vec<ShownItem<'a>>,
+            unreadable: &'a [PathBuf],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            own_cleanup: Option<&'a str>,
+        }
+        #[derive(Serialize)]
+        struct ShownItem<'a> {
+            path: &'a std::path::Path,
+            bytes: Option<u64>,
+            is_dir: bool,
+            file_count: Option<u64>,
+        }
+        let size = |n: u64| self.measured.then_some(n);
+        Shown {
+            rule_id: &self.rule_id,
+            name: &self.name,
+            description: &self.description,
+            category: self.category,
+            recovery: self.recovery,
+            selected: self.selected,
+            measured: self.measured,
+            bytes: size(self.bytes),
+            file_count: size(self.file_count),
+            items: self
+                .items
+                .iter()
+                .map(|item| ShownItem {
+                    path: &item.path,
+                    bytes: size(item.bytes),
+                    is_dir: item.is_dir,
+                    file_count: size(item.file_count),
+                })
+                .collect(),
+            unreadable: &self.unreadable,
+            own_cleanup: self.own_cleanup.as_deref(),
+        }
+        .serialize(serializer)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -173,9 +259,50 @@ pub fn plan_with_progress(
     now: SystemTime,
     on_rule: &mut dyn FnMut(&Rule),
 ) -> Result<Plan> {
-    for id in options.include.iter().chain(&options.skip) {
-        if !rules.iter().any(|r| &r.id == id) {
-            return Err(Error::UnknownRule(id.clone()));
+    plan_rules(rules, env, options, now, on_rule, None)
+}
+
+/// Measures one rule as a plan would, for a list that found the rules that
+/// are off ([`Unselected::Find`]) and measures one only when the person asks.
+///
+/// The group comes back with every check a selected rule gets: the guard,
+/// the keep list, the age limit and whether its app is running. The rules
+/// before it are only found, never measured, and a rule found claims at
+/// least what it would claim measured, so the group never holds more than
+/// it would in a plan that measured every rule. The rules after it are not
+/// looked at. Nothing is modified.
+pub fn measure_rule(
+    rules: &[Rule],
+    env: &Env,
+    options: &Options,
+    id: &str,
+    now: SystemTime,
+) -> Result<Group> {
+    let plan = plan_rules(rules, env, options, now, &mut |_| {}, Some(id))?;
+    plan.groups
+        .into_iter()
+        .find(|group| group.rule_id == id)
+        .ok_or_else(|| Error::UnknownRule(id.to_string()))
+}
+
+/// The planner. With `only`, that one rule is measured, every rule before
+/// it is found without measuring and the plan ends with it.
+fn plan_rules(
+    rules: &[Rule],
+    env: &Env,
+    options: &Options,
+    now: SystemTime,
+    on_rule: &mut dyn FnMut(&Rule),
+    only: Option<&str>,
+) -> Result<Plan> {
+    let asked = options
+        .include
+        .iter()
+        .chain(&options.skip)
+        .map(String::as_str);
+    for id in asked.chain(only) {
+        if !rules.iter().any(|r| r.id == id) {
+            return Err(Error::UnknownRule(id.to_string()));
         }
     }
 
@@ -198,6 +325,12 @@ pub fn plan_with_progress(
             .collect::<Result<Vec<_>>>()?;
         let selected = !options.skip.contains(&rule.id)
             && (rule.default || options.include.contains(&rule.id));
+        let look = match only {
+            Some(id) if rule.id == id => Unselected::Measure,
+            Some(_) => Unselected::Find,
+            None if selected => Unselected::Measure,
+            None => options.unselected,
+        };
         let mut group = Group {
             rule_id: rule.id.clone(),
             name: rule.name.clone(),
@@ -205,13 +338,15 @@ pub fn plan_with_progress(
             category: rule.category,
             recovery: rule.recovery,
             selected,
+            measured: look == Unselected::Measure,
             bytes: 0,
             file_count: 0,
             items: Vec::new(),
             unreadable: Vec::new(),
+            own_cleanup: rule.own_cleanup.clone(),
         };
         let max_age = Duration::from_secs(u64::from(rule.min_age_days) * 86_400);
-        if options.selected_only && !selected {
+        if look == Unselected::Skip {
             log::debug!("clean: rule {} is off and was not scanned", rule.id);
             plan.groups.push(group);
             continue;
@@ -219,7 +354,13 @@ pub fn plan_with_progress(
         log::debug!(
             "clean: rule {} ({}) looks in {}",
             rule.id,
-            if selected { "on" } else { "off, listed only" },
+            match look {
+                Unselected::Measure if selected => "on",
+                Unselected::Measure if only.is_some() => "off, measured on its own",
+                Unselected::Measure => "off, listed only",
+                _ if selected => "on, found without measuring",
+                _ => "off, found without measuring",
+            },
             rule.paths.join(", ")
         );
         on_rule(rule);
@@ -283,6 +424,25 @@ pub fn plan_with_progress(
                     continue;
                 }
 
+                // Claimed all the same, so a later rule takes nothing an
+                // unmeasured one found: the plan's selected part comes out as
+                // it would with every rule measured.
+                if !group.measured {
+                    log::debug!(
+                        "clean: {} found by rule {}, not measured",
+                        real.display(),
+                        rule.id
+                    );
+                    group.items.push(Item {
+                        path: real.clone(),
+                        bytes: 0,
+                        is_dir: meta.is_dir(),
+                        file_count: 0,
+                    });
+                    claimed.push(real);
+                    continue;
+                }
+
                 let measured = measure(&real);
                 let age = measured
                     .newest
@@ -322,11 +482,15 @@ pub fn plan_with_progress(
         group
             .items
             .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
-        if group.selected {
+        if group.selected && group.measured {
             plan.total_bytes += group.bytes;
             plan.item_count += group.items.len() as u64;
         }
+        let last = only == Some(rule.id.as_str());
         plan.groups.push(group);
+        if last {
+            break;
+        }
     }
 
     Ok(plan)
@@ -625,14 +789,24 @@ mod tests {
         });
         assert!(!both.groups[1].selected);
 
-        // Unselected rules can be left unmeasured: listed, but empty.
+        // Unselected rules can be left unlooked at: listed, but empty.
         let quick = with(Options {
-            selected_only: true,
+            unselected: Unselected::Skip,
             ..Default::default()
         });
         assert_eq!(quick.groups.len(), 2);
         assert_eq!(quick.total_bytes, default.total_bytes);
-        assert!(quick.groups[1].items.is_empty() && quick.groups[1].bytes == 0);
+        assert!(quick.groups[1].items.is_empty() && !quick.groups[1].measured);
+
+        // Or found without being measured: named, with no size.
+        let found = with(Options {
+            unselected: Unselected::Find,
+            ..Default::default()
+        });
+        assert_eq!(names(&found.groups[1]), ["old.zip"]);
+        assert!(!found.groups[1].measured && found.groups[1].bytes == 0);
+        assert!(found.groups[0].measured);
+        assert_eq!(found.total_bytes, default.total_bytes);
     }
 
     #[test]
@@ -944,6 +1118,88 @@ mod tests {
         assert_eq!(home.listing().len(), before);
     }
 
+    #[test]
+    fn homebrew_downloads_are_their_own_rule_and_not_app_caches() {
+        let home = Home::new();
+        home.file("Library/Caches/com.example.app/blob", 1_000);
+        home.file(
+            "Library/Caches/Homebrew/downloads/abc--wget.bottle.tar.gz",
+            5_000,
+        );
+        home.file("Library/Caches/Homebrew/api/formula.jws.json", 5_000);
+        let macos = rules(rules::MACOS);
+        let now = SystemTime::now();
+
+        let default = plan(&macos, &home.env(), &Options::default(), now).unwrap();
+        assert_eq!(names(group(&default, "app-caches")), ["com.example.app"]);
+        let brew = group(&default, "homebrew-downloads");
+        assert!(!brew.selected && brew.recovery == Recovery::Download);
+        assert_eq!(names(brew), ["Homebrew"]);
+        assert_eq!(default.item_count, 1);
+
+        let included = plan(
+            &macos,
+            &home.env(),
+            &including(&["homebrew-downloads"]),
+            now,
+        )
+        .unwrap();
+        assert_eq!(names(group(&included, "homebrew-downloads")), ["Homebrew"]);
+        assert_eq!(names(group(&included, "app-caches")), ["com.example.app"]);
+        // Taken once, whole, and held for undo since it costs a download.
+        assert_eq!(included.item_count, 2);
+        assert_eq!(
+            included.split(crate::held::Hold::Costly).1,
+            group(&included, "homebrew-downloads").bytes
+        );
+    }
+
+    #[test]
+    fn cargo_git_takes_checkouts_and_db_and_leaves_the_rest_of_cargo() {
+        let home = Home::new();
+        home.file(".cargo/git/checkouts/tool-1a2b/abc1234/src/lib.rs", 2_000);
+        home.file(".cargo/git/db/tool-1a2b/HEAD", 1_000);
+        let near_misses = [
+            ".cargo/git/CACHEDIR.TAG",
+            ".cargo/bin/cargo-tool",
+            ".cargo/credentials.toml",
+            ".cargo/config.toml",
+            ".cargo/registry/index/index.crates.io-1/.cache/se",
+        ];
+        for path in near_misses {
+            home.file(path, 100);
+        }
+        let before = home.listing();
+        let macos = rules(rules::MACOS);
+        let now = SystemTime::now();
+
+        let default = plan(&macos, &home.env(), &Options::default(), now).unwrap();
+        assert!(!group(&default, "cargo-git").selected);
+        assert_eq!(default.item_count, 0);
+
+        let included = plan(&macos, &home.env(), &including(&["cargo-git"]), now).unwrap();
+        let taken: Vec<PathBuf> = included
+            .selected_targets()
+            .iter()
+            .map(|t| t.path.strip_prefix(&home.path).unwrap().to_path_buf())
+            .collect();
+        assert_eq!(
+            taken,
+            [
+                PathBuf::from(".cargo/git/checkouts/tool-1a2b"),
+                PathBuf::from(".cargo/git/db/tool-1a2b"),
+            ]
+        );
+        assert_eq!(group(&included, "cargo-git").recovery, Recovery::Download);
+        for path in near_misses {
+            assert!(
+                !taken.iter().any(|t| Path::new(path).starts_with(t)),
+                "{path} would be taken"
+            );
+        }
+        assert_eq!(home.listing(), before);
+    }
+
     /// One path a pattern would match, with each wildcard filled in.
     fn sample(pattern: &str, env: &Env) -> Option<PathBuf> {
         let (root, rest) = pattern.split_once('/').unwrap();
@@ -993,7 +1249,7 @@ mod tests {
             // the file cannot hide the overlap by claiming the folder first.
             // The date is far ahead so no age or idle limit holds a rule back.
             let options = Options {
-                selected_only: true,
+                unselected: Unselected::Skip,
                 ..Default::default()
             };
             let later = SystemTime::now() + Duration::from_secs(400 * 86_400);
@@ -1015,6 +1271,194 @@ mod tests {
                 }
             }
         }
+    }
+
+    // Finding instead of measuring must change nothing a clean would take:
+    // every built-in rule gets something to find, and the selected part of
+    // the plan, and where each unselected rule's items are, come out the same.
+    #[test]
+    fn rules_found_without_measuring_leave_the_selected_part_as_it_was() {
+        for text in [rules::MACOS, rules::LINUX, rules::WINDOWS] {
+            let home = Home::new();
+            let env = home
+                .env()
+                .with_var("TMPDIR", home.path.join("tmp"))
+                .with_var("XDG_CACHE_HOME", home.path.join(".cache"))
+                .with_var("LOCALAPPDATA", home.path.join("AppData/Local"))
+                .with_var("APPDATA", home.path.join("AppData/Roaming"));
+            let rules = rules(text);
+            for rule in &rules {
+                for pattern in &rule.paths {
+                    let path = sample(pattern, &env).unwrap();
+                    fs::create_dir_all(&path).unwrap();
+                    fs::write(path.join("data"), [1u8; 100]).unwrap();
+                }
+            }
+            // Far ahead, so no age limit makes the two differ.
+            let later = SystemTime::now() + Duration::from_secs(400 * 86_400);
+            let with = |unselected| {
+                let options = Options {
+                    unselected,
+                    ..Default::default()
+                };
+                plan(&rules, &env, &options, later).unwrap()
+            };
+            let measured = with(Unselected::Measure);
+            let found = with(Unselected::Find);
+
+            assert_eq!(found.total_bytes, measured.total_bytes);
+            assert_eq!(found.item_count, measured.item_count);
+            assert!(measured.total_bytes > 0);
+            let paths = |group: &Group| -> Vec<PathBuf> {
+                let mut paths: Vec<PathBuf> = group.items.iter().map(|i| i.path.clone()).collect();
+                paths.sort();
+                paths
+            };
+            for (a, b) in measured.groups.iter().zip(&found.groups) {
+                assert_eq!(paths(a), paths(b), "{}", a.rule_id);
+                if a.selected {
+                    assert!(b.measured);
+                    assert_eq!((a.bytes, a.file_count), (b.bytes, b.file_count));
+                } else {
+                    assert!(a.measured && !b.measured, "{}", a.rule_id);
+                    assert_eq!((b.bytes, b.file_count), (0, 0));
+                }
+            }
+            assert_eq!(
+                found.selected_targets().len(),
+                measured.selected_targets().len()
+            );
+        }
+    }
+
+    // The interactive list finds the rules that are off and measures one
+    // when the person opens or ticks it. What it measures then must be what
+    // a plan that measured every rule would have held.
+    #[test]
+    fn a_rule_measured_on_its_own_holds_what_a_measured_plan_holds() {
+        for text in [rules::MACOS, rules::LINUX, rules::WINDOWS] {
+            let home = Home::new();
+            let env = home
+                .env()
+                .with_var("TMPDIR", home.path.join("tmp"))
+                .with_var("XDG_CACHE_HOME", home.path.join(".cache"))
+                .with_var("LOCALAPPDATA", home.path.join("AppData/Local"))
+                .with_var("APPDATA", home.path.join("AppData/Roaming"));
+            let rules = rules(text);
+            for rule in &rules {
+                for pattern in &rule.paths {
+                    let path = sample(pattern, &env).unwrap();
+                    fs::create_dir_all(&path).unwrap();
+                    fs::write(path.join("data"), [1u8; 100]).unwrap();
+                }
+            }
+            let later = SystemTime::now() + Duration::from_secs(400 * 86_400);
+            let measured = plan(&rules, &env, &Options::default(), later).unwrap();
+            for whole in measured.groups.iter().filter(|g| !g.selected) {
+                let alone =
+                    measure_rule(&rules, &env, &Options::default(), &whole.rule_id, later).unwrap();
+                assert!(alone.measured && !alone.selected, "{}", whole.rule_id);
+                let paths = |group: &Group| -> Vec<(PathBuf, u64)> {
+                    group
+                        .items
+                        .iter()
+                        .map(|i| (i.path.clone(), i.bytes))
+                        .collect()
+                };
+                assert_eq!(paths(&alone), paths(whole), "{}", whole.rule_id);
+                assert_eq!(
+                    (alone.bytes, alone.file_count),
+                    (whole.bytes, whole.file_count)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_measured_on_its_own_keeps_its_age_limit_and_running_app_check() {
+        let home = Home::new();
+        let old = home.file("Library/Logs/old.log", 2_000);
+        home.file("Library/Logs/new.log", 1_000);
+        home.file("Library/Application Support/Busy/Cache/x", 1_000);
+        let now = SystemTime::now();
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(10 * 86_400))
+            .unwrap();
+        let toml = r#"
+            [[rule]]
+            id = "logs"
+            name = "Logs"
+            description = "d"
+            category = "logs"
+            recovery = "download"
+            paths = ["~/Library/Logs/*"]
+            min_age_days = 7
+            default = false
+
+            [[rule]]
+            id = "busy"
+            name = "Busy"
+            description = "d"
+            category = "caches"
+            recovery = "download"
+            paths = ["~/Library/Application Support/*/Cache"]
+            idle_minutes = 5
+            default = false
+        "#;
+        let rules = rules(toml);
+        let find = Options {
+            unselected: Unselected::Find,
+            ..Default::default()
+        };
+        // Found, both logs are listed and the busy cache too.
+        let found = plan(&rules, &home.env(), &find, now).unwrap();
+        assert_eq!(names(&found.groups[0]), ["new.log", "old.log"]);
+        assert_eq!(names(&found.groups[1]), ["Cache"]);
+
+        let logs = measure_rule(&rules, &home.env(), &find, "logs", now).unwrap();
+        assert_eq!(names(&logs), ["old.log"]);
+        assert!(logs.measured && logs.bytes >= 2_000);
+        let busy = measure_rule(&rules, &home.env(), &find, "busy", now).unwrap();
+        assert!(busy.measured && busy.items.is_empty());
+        assert!(matches!(
+            measure_rule(&rules, &home.env(), &find, "nothing", now),
+            Err(Error::UnknownRule(id)) if id == "nothing"
+        ));
+    }
+
+    #[test]
+    fn a_size_that_was_not_measured_is_null_in_the_json_never_zero() {
+        let home = Home::new();
+        home.file("Library/Caches/app/x", 1_000);
+        home.file(".Trash/old.zip", 1_000);
+        let options = Options {
+            unselected: Unselected::Find,
+            ..Default::default()
+        };
+        let plan = plan(&rules(TWO_RULES), &home.env(), &options, SystemTime::now()).unwrap();
+        let json = serde_json::to_value(&plan).unwrap();
+
+        let on = &json["groups"][0];
+        assert_eq!(on["measured"], true);
+        assert!(on["bytes"].as_u64().unwrap() > 0);
+        assert!(on["items"][0]["bytes"].as_u64().unwrap() > 0);
+        assert_eq!(on["items"][0]["file_count"], 1);
+
+        let off = &json["groups"][1];
+        assert_eq!(off["measured"], false);
+        assert!(off["bytes"].is_null() && off["file_count"].is_null());
+        assert!(
+            off["items"][0]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("old.zip")
+        );
+        assert!(off["items"][0]["bytes"].is_null());
+        assert!(off["items"][0]["file_count"].is_null());
+        assert_eq!(off["items"][0]["is_dir"], false);
     }
 
     #[test]

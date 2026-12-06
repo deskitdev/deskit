@@ -19,6 +19,7 @@ fn label(what: What) -> &'static str {
         What::KeepList => "Keep list",
         What::PurgeFolders => "Saved purge folders",
         What::DebugLog => "Debug log",
+        What::AnalyzeResults => "Saved analyze results",
         What::Unfinished => "Unfinished save",
         What::FinderFile => "Finder's folder file",
     }

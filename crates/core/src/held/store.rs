@@ -226,6 +226,14 @@ impl Store {
             .map_err(|e| Error::io(format!("cannot write {}", path.display()), e))
     }
 
+    /// Forgets the saved results of `dkit analyze`, whose sizes stop being
+    /// true once anything is moved, deleted or put back. Every command that
+    /// does any of those comes through here first: a carrying out
+    /// ([`execute_checked`](super::execute_checked)), an undo and a release.
+    pub(crate) fn forget_scans(&self) {
+        crate::analyze::forget_in(&self.root);
+    }
+
     pub(crate) fn discard_run(&self, id: &str) {
         // Only ever called for a run that moved nothing; best effort.
         let _ = fs::remove_dir_all(self.run_dir(id));
@@ -292,6 +300,7 @@ impl Store {
             RunState::Restored => return Err(Error::RunFinished(id.to_string(), "undone")),
             RunState::Released => return Err(Error::RunFinished(id.to_string(), "released")),
         };
+        self.forget_scans();
         log::debug!(
             "release {id}: deleting {} held items, {} bytes, and {} left by an earlier release",
             manifest.held_count(),

@@ -44,13 +44,13 @@ Updating and removing Deskit are the person's to do: `dkit update` and `dkit rem
 
 ## Commands
 
-- [clean](docs/commands/clean.md): caches, logs and leftovers; rules, costs, and what can never be cleaned
+- [clean](docs/commands/clean.md): caches, logs and leftovers; rules, costs, and what can never be cleaned; names what it leaves to other tools, with their own commands, and measures rules that are off only with `--sizes`, or each when it is opened or ticked in the interactive list; `--all` and `--sizes` need `--dry-run`
 - [purge](docs/commands/purge.md): build and dependency folders in projects that have been idle; `dkit purge folders` saves the folders to look in; a folder a cloud service keeps in sync is left alone
 - [uninstall](docs/commands/uninstall.md): an app together with the settings, data and caches it left behind (macOS only); several apps can be named, and all go in one run or none does
 - [installers](docs/commands/installers.md): installer files (.dmg, .pkg, .deb, .rpm, .msi) at the top of Downloads and Desktop, recognised by content as well as name; always held for undo; a synced Desktop or Downloads is not looked in
 - [undo, history and release](docs/commands/undo.md): put items back, see past runs, free held space
 - [keep](docs/commands/keep.md): the user's list of what must never be removed
-- [analyze](docs/commands/analyze.md): what is using disk space, folder by folder; marks the entries a cleanup rule or purge kind covers, which is a pointer to that command's preview and not a promise of removal
+- [analyze](docs/commands/analyze.md): what is using disk space, folder by folder; marks the entries a cleanup rule or purge kind covers, which is a pointer to that command's preview and not a promise of removal; a one-off report may come from a saved result up to 10 minutes old (`from_saved`, `--fresh`)
 - [status](docs/commands/status.md): CPU (with load average, time split and kinds of core), memory, GPUs, disks and their activity, network, battery, temperatures, fans and processes; a reading the system does not give is absent, never zero; `--watch` with `--json` streams snapshots
 - [completion](docs/commands/completion.md): prints a tab-completion script for bash, zsh, fish, PowerShell or elvish; writes nothing
 - [update](docs/commands/update.md): replaces a `dkit` that the install script put in place with the latest release, after checking its checksum; the only command that uses the network

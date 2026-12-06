@@ -63,6 +63,8 @@ Without `--json` or `--plain`, some commands open a full-screen view when run in
 
 An entry with no mark is not covered. Do not remove it yourself.
 
+`dkit analyze --json` may answer from a saved result up to 10 minutes old: then `from_saved` is `true` and `scanned_unix` says when it was counted. Clean, purge, installers, uninstall, undo and release drop saved results by themselves. If files were changed some other way since, add `--fresh`.
+
 `dkit doctor` reports and fixes nothing. Each check has a `state`: `ok`, `note` or `unknown`. Pass a `note` on with its `advice` and let the person act on it; do not carry the advice out yourself, for example by deleting a startup item's file. `unknown` means the check could not be made, not that something is wrong. On Linux and Windows only the disk space check exists.
 
 ## Freeing space
@@ -78,7 +80,10 @@ dkit clean --yes --json
 
 - Each group has a `recovery` cost: `automatic` (rebuilds itself), `download` (fetched again, takes time and bandwidth), `slow` (rebuilt slowly), `never` (gone for good).
 - Only `automatic` rules are on by default. Others appear with `"selected": false`. Offer them with their cost; add one only if the person says so, with `--include <rule-id>`. Leave one out with `--skip <rule-id>`.
-- The preview measures every rule and can take a minute or two.
+- Rules that are off by default are found but not measured: their `bytes` are `null` and `measured` is `false`. Never report those as 0. To size them, preview again with `--include <rule-id>` for the ones the person cares about, or with `--sizes` for all of them, which can take minutes.
+- Some rules carry `own_cleanup`, the tool's own command that keeps what is still in use (`uv cache prune`, `brew cleanup`). Mention it as the gentler choice, for the person to run. `brew cleanup` also removes old versions of installed formulae; say so.
+- `--all` and `--sizes` are for a preview only. With `--yes` and no `--dry-run` they are refused, so leave them off the command that removes.
+- `notes` is space clean leaves to other tools: a virtual machine's disk, old toolchains, settings of old IDE versions. It is not in the total and no `dkit` command removes it. Never offer to remove these yourself; tell the person what each is and give them its `command` or `place`.
 
 **Purge** covers build and dependency folders inside projects: `node_modules`, `target`, `.venv` and others.
 

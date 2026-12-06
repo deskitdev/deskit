@@ -178,6 +178,78 @@ fn nothing_that_changes_files_runs_without_a_go_ahead() {
     assert!(home.exists("code/web/node_modules/pkg/index.js"));
 }
 
+/// Runs `dkit` with an option that only shapes a preview, and no
+/// `--dry-run`: it must be refused before anything is looked at, beside
+/// `--yes` too, where clap's own `requires` let it through.
+fn refuses_a_preview_option_alone(home: &Home, args: &[&str], option: &str) {
+    let output = home.dkit(args);
+    assert_eq!(output.status.code(), Some(2), "dkit {args:?} was taken");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains(&format!("{option} changes only what a preview lists"))
+            && error.contains("needs --dry-run")
+            && error.contains(&format!("--dry-run {option}`")),
+        "{error}"
+    );
+}
+
+#[test]
+fn clean_s_preview_options_need_dry_run_even_beside_yes() {
+    let home = Home::new();
+    home.file(&format!("{}/blob", app_cache()), 10_000);
+    for args in [
+        &["clean", "--yes", "--all"][..],
+        &["clean", "--yes", "--sizes"],
+        &["clean", "--yes", "--release", "--all"],
+        &["clean", "--all"],
+        &["clean", "--sizes", "--json"],
+    ] {
+        let option = if args.contains(&"--all") {
+            "--all"
+        } else {
+            "--sizes"
+        };
+        refuses_a_preview_option_alone(&home, args, option);
+    }
+    assert!(home.exists(&format!("{}/blob", app_cache())));
+    // With --dry-run both are taken.
+    let text = home.ok(&["clean", "--dry-run", "--all", "--sizes"]);
+    assert!(text.contains("Clean preview"), "{text}");
+}
+
+#[test]
+fn purge_s_all_needs_dry_run_even_beside_yes() {
+    let home = Home::new();
+    home.file("code/web/package.json", 2);
+    home.file("code/web/node_modules/pkg/index.js", 10_000);
+    age(&home.path.join("code"), 90);
+    for args in [
+        &["purge", "--yes", "--all", "code"][..],
+        &["purge", "--all", "code"],
+    ] {
+        refuses_a_preview_option_alone(&home, args, "--all");
+    }
+    assert!(home.exists("code/web/node_modules/pkg/index.js"));
+    let text = home.ok(&["purge", "--dry-run", "--all", "code"]);
+    assert!(text.contains("node_modules"), "{text}");
+}
+
+#[test]
+fn installers_all_needs_dry_run_even_beside_yes() {
+    let home = Home::new();
+    let image = disk_image(&home, "Downloads/Editor.dmg");
+    age(&image, 30);
+    for args in [
+        &["installers", "--yes", "--all"][..],
+        &["installers", "--all"],
+    ] {
+        refuses_a_preview_option_alone(&home, args, "--all");
+    }
+    assert!(home.exists("Downloads/Editor.dmg"));
+    let text = home.ok(&["installers", "--dry-run", "--all"]);
+    assert!(text.contains("Editor.dmg"), "{text}");
+}
+
 #[test]
 fn clean_previews_then_frees_what_rebuilds_itself() {
     let home = Home::new();
@@ -201,6 +273,102 @@ fn clean_previews_then_frees_what_rebuilds_itself() {
     assert!(!home.exists(&cache));
     assert!(home.exists("Documents/thesis.txt"));
     assert!(home.fails(&["undo"]).contains("nothing to undo"));
+}
+
+// The npm cache is a rule that is off by default on every system, in the
+// same place on each.
+#[test]
+fn a_preview_finds_rules_that_are_off_and_measures_them_only_when_asked() {
+    let home = Home::new();
+    home.file(".npm/_cacache/index-v5/x", 40_000);
+    let npm = |preview: &serde_json::Value| {
+        preview["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["rule_id"] == "npm-cache")
+            .cloned()
+            .unwrap()
+    };
+
+    let quick = home.json(&["clean", "--dry-run", "--json"]);
+    let group = npm(&quick);
+    assert_eq!(group["selected"], false);
+    assert_eq!(group["measured"], false, "{group:#}");
+    assert!(group["bytes"].is_null() && group["file_count"].is_null());
+    assert!(group["items"][0]["bytes"].is_null());
+    assert_eq!(quick["total_bytes"], 0);
+    let text = home.ok(&["clean", "--dry-run"]);
+    assert!(
+        text.contains("npm-cache") && text.contains("--sizes measures them"),
+        "{text}"
+    );
+
+    let sized = home.json(&["clean", "--dry-run", "--sizes", "--json"]);
+    let group = npm(&sized);
+    assert_eq!(group["measured"], true);
+    assert!(group["bytes"].as_u64().unwrap() > 0);
+    assert_eq!(sized["total_bytes"], 0);
+    let text = home.ok(&["clean", "--dry-run", "--sizes"]);
+    assert!(!text.contains("--sizes measures them"), "{text}");
+    assert!(home.exists(".npm/_cacache/index-v5/x"));
+}
+
+/// Every path under `dir` with its length, to prove a command changed nothing.
+fn tree(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let meta = entry.path().symlink_metadata().unwrap();
+            if meta.is_dir() {
+                stack.push(entry.path());
+            }
+            out.push((entry.path(), meta.len()));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn clean_dry_run_json_always_has_notes_and_changes_nothing() {
+    let home = Home::new();
+    home.file(".pyenv/versions/3.12.2/bin/python", 20_000);
+    home.file(".pyenv/versions/3.14.2/bin/python", 30_000);
+    let image = home
+        .path
+        .join("Library/Group Containers/HUAQ24HBR6.dev.orbstack/data/data.img.raw");
+    fs::create_dir_all(image.parent().unwrap()).unwrap();
+    let file = fs::File::create(&image).unwrap();
+    file.set_len(40 * 1024 * 1024 * 1024).unwrap();
+    drop(file);
+    home.file(
+        "Library/Group Containers/HUAQ24HBR6.dev.orbstack/data/README.txt",
+        500,
+    );
+    let before = tree(&home.path);
+
+    let preview = home.json(&["clean", "--dry-run", "--json"]);
+    let notes = preview["notes"].as_array().expect("always present");
+    assert_eq!(preview["notes_unfinished"], serde_json::json!([]));
+    assert_eq!(preview["total_bytes"], 0, "notes are never counted");
+    if cfg!(target_os = "macos") {
+        let ids: Vec<&str> = notes.iter().map(|n| n["id"].as_str().unwrap()).collect();
+        // The image holds nothing on disk, so there is nothing to say of it.
+        assert_eq!(ids, ["pyenv_versions"], "{preview:#}");
+        assert_eq!(notes[0]["count"], 2);
+        assert_eq!(notes[0]["handled_by"], "tool");
+        assert_eq!(notes[0]["command"], "pyenv uninstall <version>");
+        assert!(notes[0]["bytes"].as_u64().unwrap() >= 50_000);
+    } else {
+        assert!(notes.is_empty(), "no place is known off macOS yet");
+    }
+    // Under a gigabyte: in the JSON, not in the short table.
+    let text = home.ok(&["clean", "--dry-run"]);
+    assert!(!text.contains("Also on this disk"), "{text}");
+    assert!(text.contains("dkit analyze ~"), "{text}");
+    assert_eq!(tree(&home.path), before);
 }
 
 #[test]

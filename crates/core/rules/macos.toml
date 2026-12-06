@@ -17,6 +17,8 @@
 #                   never      gone for good
 #   min_age_days  only items with no change in that many days
 #   default       false means the rule runs only with --include <id>
+#   own_cleanup   the tool's own command for the same folder, when it removes
+#                 less and keeps what is still in use; shown, never run
 
 [[rule]]
 id = "app-caches"
@@ -37,6 +39,7 @@ exclude = [
     "~/Library/Caches/Yarn",
     "~/Library/Caches/pnpm",
     "~/Library/Caches/Cypress",
+    "~/Library/Caches/Homebrew",
     # Browser profiles that tools keep here despite the folder's name. A
     # profile can hold signed-in sessions, which nothing rebuilds. Seen on
     # macOS 26: the Playwright MCP server's browser and the Codex app's.
@@ -176,6 +179,8 @@ category = "developer"
 recovery = "download"
 paths = ["~/.cache/uv"]
 default = false
+# "Prune dangling cache entries and cached environments" (`uv cache prune --help`).
+own_cleanup = "uv cache prune"
 
 [[rule]]
 id = "bun-cache"
@@ -203,6 +208,9 @@ category = "developer"
 recovery = "download"
 paths = ["~/Library/pnpm/store"]
 default = false
+# "Removes unreferenced (extraneous, orphan) packages from the store"
+# (`pnpm store --help`).
+own_cleanup = "pnpm store prune"
 
 [[rule]]
 id = "pnpm-cache"
@@ -212,6 +220,26 @@ category = "developer"
 recovery = "download"
 paths = ["~/Library/Caches/pnpm/*"]
 default = false
+
+# The folder `brew --cache` names. It holds the bottles and source archives
+# Homebrew downloaded and the package lists it fetched; the loose entries at
+# its top are links into its own `downloads`. Seen on macOS 26 with Homebrew
+# on Apple silicon. It was part of app-caches until 2026-12; the honest cost
+# is a download.
+[[rule]]
+id = "homebrew-downloads"
+name = "Homebrew downloads"
+description = "Packages Homebrew has downloaded and the package lists it fetched. Homebrew downloads what it needs again at the next install or upgrade."
+category = "developer"
+recovery = "download"
+paths = ["~/Library/Caches/Homebrew"]
+default = false
+# "Remove stale lock files and outdated downloads for all formulae and casks,
+# and remove old versions of installed formulae. [...] Removes all downloads
+# more than 120 days old." (`brew cleanup --help`, Homebrew 7.0.18 on macOS 26,
+# 2026-12-07). It keeps the downloads of what is installed and current, and
+# also removes old versions of installed formulae, outside this folder.
+own_cleanup = "brew cleanup"
 
 [[rule]]
 id = "xcode-device-support"
@@ -261,6 +289,19 @@ description = "Unpacked source of the crates your projects use. Cargo unpacks th
 category = "developer"
 recovery = "download"
 paths = ["~/.cargo/registry/src/*"]
+default = false
+
+# Crates a project takes from a git repository rather than a registry: the
+# clones (`db`) and the copies built from them (`checkouts`). Cargo marks the
+# folder above them as a cache with a CACHEDIR.TAG, seen on macOS 26. The tag
+# itself stays.
+[[rule]]
+id = "cargo-git"
+name = "Cargo git dependencies"
+description = "Copies of crates that projects take from a git repository. Cargo clones them again at the next build that needs them, which needs the network, and a private repository's credentials."
+category = "developer"
+recovery = "download"
+paths = ["~/.cargo/git/checkouts/*", "~/.cargo/git/db/*"]
 default = false
 
 [[rule]]

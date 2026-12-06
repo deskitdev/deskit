@@ -126,13 +126,15 @@ Everything an assistant does appears in `dkit history`, the same as what you do 
 
 ## Differences from the command line
 
-- A clean preview only measures the rules that are part of the plan. Rules that are off by default are named, with their cost, but not sized, so the preview takes seconds instead of minutes. Ask the assistant to include a rule to see its size.
+- A clean preview only measures the rules that are part of the plan. Rules that are off by default are named, with their cost and whether their folders hold anything (`found`), but not sized, as in `dkit clean --dry-run`. Ask the assistant to include a rule to see its size. `--sizes` has no counterpart here.
+- A clean preview also lists what clean leaves to other tools, under `also_on_this_disk`: a virtual machine's disk, old toolchains, settings of old IDE versions. No tool here removes any of it; the assistant tells you the command or the menu that does, and you decide. See [what clean leaves](commands/clean.md#what-clean-leaves-and-says-so).
 - Runs whose 7 days have passed are not released when an assistant cleans. That happens the next time you run `dkit clean`, `dkit purge`, `dkit installers` or `dkit uninstall` yourself.
 - Paths must be full paths or start with `~/`.
 - `purge_preview` without a folder uses your saved folders, as `dkit purge` does, but never the folder the server was started in: with nothing saved it asks for a folder instead. Its result says which it used.
 - On macOS, the first time an assistant's program reads Downloads or Desktop for `installers_preview`, the system may ask you whether to allow it.
 - `uninstall_preview` takes one app. To remove several, the assistant previews and removes each in turn, which makes one run per app; `dkit uninstall <app> <app>` in a terminal makes one run for all of them.
 - An entry that `analyze` marks with `covered_by` is one a cleanup rule or a purge kind covers. That is where to look next, not a list of what would go: the assistant follows it with `clean_preview` or `purge_preview` and goes by that.
+- `analyze` may answer from a [saved result](commands/analyze.md#a-saved-result) up to 10 minutes old, as `dkit analyze` does: `from_saved` and `scanned_unix` say so, and `fresh: true` counts again.
 - In `status`, a reading the system does not give (`battery`, `disk_io`, a disk's `io`, `cpu.load_average`, `cpu.time`) is `null`, and `temperatures`, `gpus`, `fans` and `cpu.kinds` are empty. That means "not reported", not zero.
 
 ## Assistants without MCP

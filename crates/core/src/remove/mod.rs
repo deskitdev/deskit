@@ -10,8 +10,8 @@
 //! folder is left where it is and reported.
 //!
 //! The entries are named by the code that writes them ([`Store`],
-//! [`KeepList`], [`SavedFolders`], [`Env::debug_log`]), so this cannot drift from where they
-//! really are.
+//! [`KeepList`], [`SavedFolders`], [`Env::debug_log`], [`analyze::saved_file`]), so this
+//! cannot drift from where they really are.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::Result;
+use crate::analyze;
 use crate::env::{Env, real_path};
 use crate::fsutil::{measure, temp_beside};
 use crate::held::{Failure, KeepList, RunState, Store, delete_tree};
@@ -35,6 +36,8 @@ pub enum What {
     /// The folders saved for `dkit purge`.
     PurgeFolders,
     DebugLog,
+    /// The results `dkit analyze` keeps for a few minutes.
+    AnalyzeResults,
     /// A file left half-written by a save that was interrupted.
     Unfinished,
     /// The `.DS_Store` the Finder writes into a folder someone opened.
@@ -276,6 +279,7 @@ fn owned(env: &Env, store: &Store) -> Vec<(What, PathBuf)> {
         (What::KeepList, KeepList::file_for(env)),
         (What::PurgeFolders, SavedFolders::file_for(env)),
         (What::DebugLog, env.debug_log()),
+        (What::AnalyzeResults, analyze::saved_file(env)),
     ];
     let mut owned = vec![(What::Runs, store.runs_dir())];
     for (what, file) in files {
@@ -536,6 +540,30 @@ mod tests {
         // A second time there is nothing left to do.
         let again = plan(&env, &install, &exe).unwrap();
         assert!(again.items.is_empty());
+    }
+
+    #[test]
+    fn the_saved_analyze_results_are_listed_and_deleted() {
+        let home = Home::new();
+        let env = home.env();
+        let (install, exe) = home.install("bin/dkit");
+        home.file("work/a.bin", "0123456789");
+        let options = analyze::Options::default();
+        let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        analyze::scan_or_saved(&env, &home.path.join("work"), &options, false, now).unwrap();
+        let saved = analyze::saved_file(&env);
+        assert!(saved.is_file());
+        fs::write(temp_beside(&saved), "half").unwrap();
+
+        let planned = plan(&env, &install, &exe).unwrap();
+        assert_eq!(
+            whats(&planned.items),
+            [What::AnalyzeResults, What::Unfinished]
+        );
+        assert!(planned.left_alone.is_empty(), "{:?}", planned.left_alone);
+        let done = execute(&env, &install, &exe).unwrap();
+        assert_eq!(whats(&done.removed), whats(&planned.items));
+        assert!(done.data_dir_removed && !saved.exists());
     }
 
     #[test]

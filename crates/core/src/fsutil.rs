@@ -5,7 +5,7 @@ use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use jwalk::WalkDir;
+use jwalk::{Parallelism, WalkDir};
 
 /// Identifies files already counted, so extra hard links add nothing.
 pub(crate) type LinkSet = HashSet<(u64, u64)>;
@@ -58,6 +58,17 @@ pub(crate) struct Measured {
 /// Measures a file, or a folder with everything in it. Symlinks are counted
 /// as the link itself and never followed.
 pub(crate) fn measure(path: &Path) -> Measured {
+    measure_in(path, None)
+}
+
+/// Like [`measure`], on the calling thread alone. For work that runs beside
+/// a plan: it then takes none of the shared pool's threads, which the plan's
+/// own walks need, and which jwalk gives up waiting for after a second.
+pub(crate) fn measure_alone(path: &Path) -> Measured {
+    measure_in(path, Some(Parallelism::Serial))
+}
+
+fn measure_in(path: &Path, parallelism: Option<Parallelism>) -> Measured {
     let mut out = Measured::default();
     let Ok(meta) = path.symlink_metadata() else {
         out.unreadable = 1;
@@ -71,10 +82,13 @@ pub(crate) fn measure(path: &Path) -> Measured {
     }
 
     let mut seen = LinkSet::new();
-    let walker = WalkDir::new(path)
+    let mut walker = WalkDir::new(path)
         .skip_hidden(false)
         .follow_links(false)
         .sort(false);
+    if let Some(parallelism) = parallelism {
+        walker = walker.parallelism(parallelism);
+    }
     for item in walker {
         let Ok(item) = item else {
             out.unreadable += 1;

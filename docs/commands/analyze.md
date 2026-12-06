@@ -26,7 +26,7 @@ One count covers the folder you started in and everything below it, so opening a
 
 Counting uses up to half of the processor's cores, six at most, so the machine stays usable while a large folder is read.
 
-The analyzer only reads. It never changes or removes anything.
+The analyzer only reads your files. It never changes or removes anything. The one file it writes is its own: the [saved result](#a-saved-result) of a one-off report, in Deskit's data folder.
 
 ## What clean or purge covers
 
@@ -64,6 +64,30 @@ dkit analyze . --json                # every entry, for scripts
 ```
 
 With `--json`, a covered entry has `covered_by`: `command` (`clean` or `purge`), `id` (the rule or kind), `name`, and `on_by_default`. Entries nothing covers have no such field. The text report explains the marks under the list whenever it shows one.
+
+### A saved result
+
+A one-off report is saved for 10 minutes, so asking again about the same folder answers at once instead of counting everything a second time. The report then says so under its heading:
+
+```
+  From a scan 3 minutes ago. `--fresh` scans again.
+```
+
+```sh
+dkit analyze ~ --plain --fresh       # count again, whatever is saved
+```
+
+A saved result is used only when all of these hold; otherwise the folder is counted again and the new result takes its place:
+
+- It is for the same folder, and less than 10 minutes old.
+- It was made with at least as many largest files as `--top-files` asks for.
+- Nothing directly inside the folder was added, removed or changed since: the folder's own listing is read again each time, which is quick. A change further down, such as a file added inside a subfolder, is not seen by that check; the 10 minutes are what limit it. Use `--fresh` after changing files yourself.
+
+Every command that moves, deletes or puts back files (`clean`, `purge`, `installers` and `uninstall` when they remove something, `undo` and `release`) forgets every saved result before it starts. The marks are worked out again each time, saved result or not.
+
+The last 8 folders' results are kept, in `analyze.json` in [Deskit's data folder](undo.md#where-things-are-held). A file that cannot be read is replaced, and `dkit remove` deletes it. The interactive explorer always counts afresh and does not use it.
+
+With `--json`, `from_saved` is `true` for a saved result and `scanned_unix` says when the count it comes from started, in seconds since 1970.
 
 ## How sizes are measured
 

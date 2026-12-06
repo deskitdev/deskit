@@ -34,6 +34,9 @@ const ACTIVE_SHOWN: usize = 20;
 const FILES_SHOWN: usize = 50;
 const FAILURES_SHOWN: usize = 20;
 const RUN_ITEMS_SHOWN: usize = 200;
+/// How long a clean preview waits for what clean leaves once its plan is
+/// ready, as `dkit clean --dry-run` does.
+const NOTES_WAIT: Duration = Duration::from_secs(2);
 
 pub fn system_env() -> Result<Env> {
     env_for(Env::from_system()?)
@@ -169,13 +172,19 @@ const TOOLS: &[Tool] = &[
                       (command clean) or a purge kind (command purge) covers. That is not a \
                       promise it would be removed: follow it with clean_preview (naming the \
                       rule in `include` when on_by_default is false) or purge_preview on the \
-                      folder that holds the project, and go by what the preview lists.",
+                      folder that holds the project, and go by what the preview lists. A \
+                      result may be a saved one up to 10 minutes old: `from_saved` says so and \
+                      `scanned_unix` says when it was made. Saved results are dropped whenever \
+                      files are cleaned, purged, uninstalled, undone or released. Pass \
+                      fresh: true to measure again.",
         properties: r#"{"path":{"type":"string",
             "description":"Folder to measure: a full path, or one starting with ~/."},
             "limit":{"type":"integer","minimum":1,"maximum":200,
             "description":"How many entries to return. Default 20."},
             "top_files":{"type":"integer","minimum":0,"maximum":100,
-            "description":"How many of the largest files to return. Default 10."}}"#,
+            "description":"How many of the largest files to return. Default 10."},
+            "fresh":{"type":"boolean",
+            "description":"Measure again even when a result from the last 10 minutes is saved. Default false."}}"#,
         required: &["path"],
         changes_files: false,
     },
@@ -186,7 +195,10 @@ const TOOLS: &[Tool] = &[
                       safe to lose. Changes nothing. Returns a plan_token for `clean`. Show the \
                       person the total and the groups before going further. Rules listed under \
                       not_included cost something to get back and are only added when named in \
-                      `include`.",
+                      `include`; they are not measured, and `found` says whether their folders \
+                      hold anything. Entries in also_on_this_disk are space clean leaves, \
+                      which no tool here removes: say what handles each and let the person \
+                      do it.",
         properties: r#"{"include":{"type":"array","items":{"type":"string"},
             "description":"Ids of rules to add that are off by default."},
             "skip":{"type":"array","items":{"type":"string"},
@@ -504,6 +516,15 @@ impl<'a> Args<'a> {
         }
     }
 
+    fn flag(&self, key: &str) -> Result<bool> {
+        match self.get(key) {
+            None => Ok(false),
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| anyhow!("`{key}` must be true or false")),
+        }
+    }
+
     fn texts(&self, key: &str) -> Result<Vec<String>> {
         let Some(value) = self.get(key) else {
             return Ok(Vec::new());
@@ -558,11 +579,14 @@ fn analyze_folder(args: &Args, env: &Env) -> Result<Value> {
     let path = full_path(args.text("path")?, env)?;
     let limit = args.number("limit")?.unwrap_or(20) as usize;
     let top_files = args.number("top_files")?.unwrap_or(10) as usize;
-    let mut report = analyze::scan(&path, &analyze::Options { top_files })?;
-    analyze::Marker::new(env).mark(&mut report);
-    let omitted = report.entries.len().saturating_sub(limit);
-    let mut value = serde_json::to_value(&report)?;
-    value["total"] = json!(format::bytes(report.total_bytes));
+    let fresh = args.flag("fresh")?;
+    let options = analyze::Options { top_files };
+    let mut scanned = analyze::scan_or_saved(env, &path, &options, fresh, SystemTime::now())?;
+    // Marked every time, a saved report too: the rules may have changed.
+    analyze::Marker::new(env).mark(&mut scanned.report);
+    let omitted = scanned.report.entries.len().saturating_sub(limit);
+    let mut value = serde_json::to_value(&scanned)?;
+    value["total"] = json!(format::bytes(scanned.report.total_bytes));
     if let Some(entries) = value["entries"].as_array_mut() {
         entries.truncate(limit);
     }
@@ -580,13 +604,31 @@ fn clean_preview(
     let options = clean::Options {
         include: args.texts("include")?,
         skip: args.texts("skip")?,
-        // Rules that are not part of the plan are named, not measured, so
+        // Rules that are not part of the plan are found, not measured, so
         // the preview comes back in seconds rather than minutes.
-        selected_only: true,
+        unselected: clean::Unselected::Find,
     };
+    let notes = clean::notes::start(env);
     let plan = clean::plan_with_progress(&rules, env, &options, SystemTime::now(), &mut |rule| {
         progress(&format!("Scanning {}", rule.name));
     })?;
+    let notes = notes.wait(NOTES_WAIT);
+    let also: Vec<Value> = notes
+        .notes
+        .iter()
+        .map(|note| {
+            json!({
+                "id": note.id,
+                "title": note.title,
+                "count": note.count,
+                "size": note.bytes.map(format::bytes),
+                "handled_by": note.handled_by,
+                "command": note.command,
+                "place": note.place,
+                "cost": note.cost,
+            })
+        })
+        .collect();
     let (freed, held) = plan.split(Hold::Costly);
 
     let mut groups: Vec<&clean::Group> = plan
@@ -623,6 +665,8 @@ fn clean_preview(
                 "name": group.name,
                 "description": group.description,
                 "cost": cost(group.recovery),
+                "found": !group.items.is_empty(),
+                "own_cleanup": group.own_cleanup,
             })
         })
         .collect();
@@ -641,6 +685,7 @@ fn clean_preview(
         "hold_days": hold_days(),
         "groups": groups,
         "not_included": not_included,
+        "also_on_this_disk": also,
         "left_alone_count": plan.skipped.len(),
         "unreadable": unreadable,
         "next": if token.is_some() {
@@ -1058,6 +1103,7 @@ fn rules() -> Value {
                 "cost": cost(rule.recovery),
                 "on_by_default": rule.default,
                 "paths": rule.paths,
+                "own_cleanup": rule.own_cleanup,
             })
         })
         .collect();
@@ -1096,7 +1142,7 @@ mod tests {
     use std::collections::HashSet;
     use std::fs;
 
-    use super::super::tests::{Home, tool};
+    use super::super::tests::{Home, exchange, tool};
     use super::*;
 
     /// The page people read to decide whether to trust an assistant with
@@ -1239,7 +1285,12 @@ mod tests {
         assert_eq!(preview["item_count"], 1, "{preview:#}");
         assert_eq!(preview["groups"][0]["can_be_undone"], false);
         assert_eq!(preview["groups"][0]["cost"], "rebuilds itself");
-        assert!(!preview["not_included"].as_array().unwrap().is_empty());
+        let not_included = preview["not_included"].as_array().unwrap();
+        assert!(!not_included.is_empty());
+        // Named, never sized: nothing of them was there to find here.
+        assert!(not_included.iter().all(|rule| rule["found"] == false
+            && rule.get("bytes").is_none()
+            && rule.get("size").is_none()));
         assert!(cache.exists(), "a preview must change nothing");
         let token = preview["plan_token"].as_str().unwrap().to_string();
         assert_eq!(token.len(), 32);
@@ -1258,6 +1309,41 @@ mod tests {
         assert!(again.contains("not known"), "{again}");
         let empty = tool(&mut server, "clean_preview", json!({})).unwrap();
         assert!(empty["plan_token"].is_null());
+    }
+
+    #[test]
+    fn clean_preview_names_what_clean_leaves_and_no_tool_removes_it() {
+        let home = Home::new();
+        home.file(".pyenv/versions/3.12.2/bin/python", 20_000);
+        home.file(".pyenv/versions/3.14.2/bin/python", 30_000);
+        let mut server = home.server();
+
+        let preview = tool(&mut server, "clean_preview", json!({})).unwrap();
+        let also = preview["also_on_this_disk"].as_array().unwrap();
+        assert!(preview["plan_token"].is_null(), "{preview:#}");
+        if cfg!(target_os = "macos") {
+            assert_eq!(also.len(), 1, "{preview:#}");
+            assert_eq!(also[0]["id"], "pyenv_versions");
+            assert_eq!(also[0]["handled_by"], "tool");
+            assert_eq!(also[0]["command"], "pyenv uninstall <version>");
+            assert_eq!(also[0]["count"], 2);
+            assert!(also[0]["size"].as_str().unwrap().ends_with("KB"));
+        } else {
+            assert!(also.is_empty());
+        }
+        // Said in the tool's description, and no tool takes a note's id.
+        let list = exchange(
+            &mut server,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        );
+        let text = list[0].to_string();
+        assert!(
+            text.contains("also_on_this_disk are space clean leaves, which no tool here removes")
+        );
+        for tool in TOOLS {
+            assert!(!tool.properties.contains("note"), "{}", tool.name);
+        }
+        assert!(home.path.join(".pyenv/versions/3.12.2/bin/python").exists());
     }
 
     #[test]
@@ -1656,6 +1742,35 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .ends_with("big.bin")
+        );
+        assert_eq!(report["from_saved"], false);
+        assert!(report["scanned_unix"].as_u64().is_some_and(|t| t > 0));
+
+        // Asked again at once: the saved result, cut the same way. (Home
+        // itself gained Deskit's folder when the first was saved, so a
+        // folder inside it is asked about.)
+        let stuff = json!({ "path": "~/stuff", "limit": 1 });
+        let first = tool(&mut server, "analyze", stuff.clone()).unwrap();
+        assert_eq!(first["from_saved"], false);
+        let again = tool(&mut server, "analyze", stuff).unwrap();
+        assert_eq!(again["from_saved"], true);
+        assert_eq!(again["scanned_unix"], first["scanned_unix"]);
+        assert_eq!(again["entries"], first["entries"]);
+        assert_eq!(again["largest_files"], first["largest_files"]);
+        assert_eq!(again["entries_omitted"], 1);
+        let fresh = json!({ "path": "~/stuff", "limit": 1, "fresh": true });
+        assert_eq!(
+            tool(&mut server, "analyze", fresh).unwrap()["from_saved"],
+            false
+        );
+        assert!(
+            tool(
+                &mut server,
+                "analyze",
+                json!({ "path": "~", "fresh": "yes" })
+            )
+            .unwrap_err()
+            .contains("true or false")
         );
 
         let snapshot = tool(&mut server, "status", json!({ "top": 2 })).unwrap();

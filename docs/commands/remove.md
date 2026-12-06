@@ -19,6 +19,7 @@ Everything is in [Deskit's data folder](undo.md#where-things-are-held), plus the
 | Keep list | `keep.txt` |
 | Saved purge folders | `purge-folders.txt` |
 | Debug log | `debug.log`, if you ever ran a full-screen view with `--debug` |
+| Saved analyze results | `analyze.json`: the last few [one-off reports](analyze.md#a-saved-result) |
 | Finder's folder file | `.DS_Store`, which macOS writes into a folder you opened. Only a plain file by that name |
 | The data folder itself | only if it is empty afterwards |
 | The `dkit` program | the file that is running, when it stands on its own |
@@ -108,7 +109,7 @@ When there is nothing of Deskit's to delete, the command says so and exits with 
 }
 ```
 
-- `what` is `runs`, `keep_list`, `purge_folders`, `debug_log`, `unfinished` or `finder_file`.
+- `what` is `runs`, `keep_list`, `purge_folders`, `debug_log`, `analyze_results`, `unfinished` or `finder_file`.
 - `held_*` is what `dkit undo` could still put back. It is deleted with `runs`. `held_runs` lists those runs, newest first, each with its `id`, `bytes` and `count`.
 - `left_alone` lists what is in the data folder but will stay, each with a `reason`.
 - `program.delete` says whether the program file goes too. When it is `false`, `left_because` says why and `command` holds the command that removes it, if there is one.

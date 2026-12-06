@@ -2,17 +2,30 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::ffi::OsString;
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use jwalk::{Parallelism, WalkDir};
-use serde::Serialize;
+use jwalk::{Parallelism, WalkDirGeneric};
+use serde::{Deserialize, Serialize};
 
 mod live;
 mod marks;
+mod saved;
 
 pub use live::{Folder, Listing, Live, Row, list};
 pub use marks::{Command, Covered, Marker};
+pub(crate) use saved::forget as forget_in;
+
+/// Forgets every saved result of `analyze`. Everything that moves files
+/// through the holding does this itself; a caller that moves files another
+/// way (the desktop app's Finder step for an app installed for all users)
+/// calls this after, so a saved result is never older than what it saw.
+pub fn forget_saved(env: &crate::Env) {
+    forget_in(&env.data_dir());
+}
+pub use saved::{KEPT_FOR, Scanned, saved_file, scan_or_saved};
 
 use crate::fsutil::{disk_size, first_sighting};
 use crate::{Error, Result};
@@ -29,7 +42,9 @@ impl Default for Options {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+// Read back as well as written: a report is kept for a few minutes by
+// `saved`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
     pub root: PathBuf,
     /// Space occupied on disk. Hard-linked files are counted once and symlinks
@@ -45,7 +60,7 @@ pub struct Report {
     pub largest_files: Vec<File>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
     pub path: PathBuf,
@@ -55,12 +70,13 @@ pub struct Entry {
     pub file_count: u64,
     /// The cleanup rule or purge kind that covers this entry, once a
     /// [`Marker`] has looked. Covered is not the same as "would be removed
-    /// now": the command's own preview says that.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// now": the command's own preview says that. Never read back: a saved
+    /// report is marked again each time it is used.
+    #[serde(skip_serializing_if = "Option::is_none", skip_deserializing)]
     pub covered_by: Option<Covered>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct File {
     pub path: PathBuf,
     pub bytes: u64,
@@ -118,7 +134,7 @@ pub fn scan(root: &Path, options: &Options) -> Result<Report> {
 pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -> Result<Report> {
     let root = real_root(root)?;
 
-    let mut children: HashMap<PathBuf, Entry> = HashMap::new();
+    let mut children: HashMap<OsString, Entry> = HashMap::new();
     let mut largest: BinaryHeap<Reverse<(u64, PathBuf)>> = BinaryHeap::new();
     let mut seen_links = HashSet::new();
     let mut report = Report {
@@ -131,11 +147,20 @@ pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -
         largest_files: Vec::new(),
     };
 
-    let walker = WalkDir::new(&root)
+    let walker = WalkDirGeneric::<((), Option<Metadata>)>::new(&root)
         .skip_hidden(false)
         .follow_links(false)
         .parallelism(Parallelism::RayonNewPool(threads()))
-        .sort(false);
+        .sort(false)
+        // Runs on the reading threads, so file details are fetched side by
+        // side there and not one at a time by the loop below (as `live`).
+        .process_read_dir(|_, _, _, children| {
+            for child in children.iter_mut().flatten() {
+                if !child.file_type.is_dir() {
+                    child.client_state = child.metadata().ok();
+                }
+            }
+        });
 
     for item in walker {
         if progress.is_cancelled() {
@@ -149,25 +174,40 @@ pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -
             continue;
         }
 
-        let path = item.path();
         let is_dir = item.file_type.is_dir();
-        let Some(top_name) = path
-            .strip_prefix(&root)
-            .ok()
-            .and_then(|rel| rel.components().next())
-        else {
+        // The root's child this item is in: itself at depth 1, else the
+        // first part of its folder's path below the root. Neither builds a
+        // path for the item, which most of a scan's items never need.
+        let top_name = if item.depth == 1 {
+            item.file_name.as_os_str()
+        } else {
+            match item
+                .parent_path
+                .strip_prefix(&root)
+                .ok()
+                .and_then(|rel| rel.components().next())
+            {
+                Some(part) => part.as_os_str(),
+                None => continue,
+            }
+        };
+        if !children.contains_key(top_name) {
+            let name = top_name.to_os_string();
+            children.insert(
+                name.clone(),
+                Entry {
+                    name: name.to_string_lossy().into_owned(),
+                    path: root.join(&name),
+                    bytes: 0,
+                    is_dir: false,
+                    file_count: 0,
+                    covered_by: None,
+                },
+            );
+        }
+        let Some(child) = children.get_mut(top_name) else {
             continue;
         };
-        let child = children
-            .entry(PathBuf::from(top_name.as_os_str()))
-            .or_insert_with_key(|name| Entry {
-                name: name.to_string_lossy().into_owned(),
-                path: root.join(name),
-                bytes: 0,
-                is_dir: false,
-                file_count: 0,
-                covered_by: None,
-            });
         if item.depth == 1 {
             child.is_dir = is_dir;
         }
@@ -177,7 +217,7 @@ pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -
             continue;
         }
 
-        let Ok(meta) = item.metadata() else {
+        let Some(meta) = &item.client_state else {
             report.unreadable += 1;
             continue;
         };
@@ -185,15 +225,21 @@ pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -
         progress.files.fetch_add(1, Ordering::Relaxed);
         child.file_count += 1;
 
-        if !first_sighting(&meta, &mut seen_links) {
+        if !first_sighting(meta, &mut seen_links) {
             continue;
         }
-        let bytes = disk_size(&meta);
+        let bytes = disk_size(meta);
         report.total_bytes += bytes;
         child.bytes += bytes;
 
-        if options.top_files > 0 {
-            largest.push(Reverse((bytes, path)));
+        // A file's path is made only when it may enter the largest. A tie
+        // with the smallest kept goes in too, so the path decides it as
+        // before, whatever order the walk handed the two over in.
+        let smallest_kept = largest.peek().map(|Reverse((kept, _))| *kept);
+        let enters =
+            largest.len() < options.top_files || smallest_kept.is_some_and(|kept| bytes >= kept);
+        if options.top_files > 0 && enters {
+            largest.push(Reverse((bytes, item.path())));
             if largest.len() > options.top_files {
                 largest.pop();
             }
@@ -252,6 +298,29 @@ mod tests {
         assert_eq!(report.largest_files.len(), 2);
         assert!(report.largest_files[0].path.ends_with("big/a.bin"));
         assert!(report.largest_files[1].path.ends_with("big/nested/b.bin"));
+    }
+
+    #[test]
+    fn of_files_the_same_size_the_largest_kept_are_the_same_every_time() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            write(&dir.path().join(name).join("same.bin"), 40_000);
+        }
+        let kept = |report: Report| -> Vec<PathBuf> {
+            report
+                .largest_files
+                .into_iter()
+                .map(|file| file.path)
+                .collect()
+        };
+        let first = kept(scan(dir.path(), &Options { top_files: 2 }).unwrap());
+        assert_eq!(first.len(), 2);
+        for _ in 0..20 {
+            assert_eq!(
+                kept(scan(dir.path(), &Options { top_files: 2 }).unwrap()),
+                first
+            );
+        }
     }
 
     #[cfg(unix)]

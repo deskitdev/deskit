@@ -35,6 +35,11 @@ pub struct Rule {
     /// Whether the rule runs without being asked for with `--include`.
     #[serde(default = "yes")]
     pub default: bool,
+    /// The owning tool's own command for the same folder, when it removes
+    /// less than the rule and keeps what is still in use. Shown beside the
+    /// rule for the person to type; Deskit never runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_cleanup: Option<String>,
 }
 
 fn yes() -> bool {
@@ -50,6 +55,10 @@ pub enum Category {
     Trash,
     Developer,
 }
+
+/// Long enough for any tool's command, short enough to sit on one line of
+/// the report.
+const OWN_CLEANUP_MAX: usize = 40;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,6 +94,16 @@ pub fn parse(text: &str) -> Result<Vec<Rule>> {
         for pattern in rule.paths.iter().chain(&rule.exclude) {
             if let Err(why) = Pattern::parse(pattern) {
                 return fail(why);
+            }
+        }
+        if let Some(command) = &rule.own_cleanup {
+            let plain = !command.trim().is_empty()
+                && command.len() <= OWN_CLEANUP_MAX
+                && !command.chars().any(char::is_control);
+            if !plain {
+                return fail(format!(
+                    "own_cleanup must be one line of at most {OWN_CLEANUP_MAX} characters"
+                ));
             }
         }
     }
@@ -140,6 +159,74 @@ mod tests {
         assert!(rules[0].default);
         assert_eq!(rules[0].min_age_days, 0);
         assert!(rules[0].exclude.is_empty());
+    }
+
+    #[test]
+    fn a_rule_s_own_cleanup_is_a_fixed_command_and_never_run() {
+        let with = |command: &str| {
+            parse(&rule(&format!(
+                "{VALID}paths = [\"~/x/*\"]\nown_cleanup = {command:?}"
+            )))
+        };
+        assert_eq!(
+            with("uv cache prune").unwrap()[0].own_cleanup.as_deref(),
+            Some("uv cache prune")
+        );
+        for bad in [
+            "",
+            "  ",
+            "uv cache prune\nrm -rf ~",
+            "tab\there",
+            &"x".repeat(41),
+        ] {
+            assert!(
+                matches!(with(bad), Err(Error::InvalidRules(m)) if m.contains("own_cleanup")),
+                "{bad:?} was accepted"
+            );
+        }
+        // Every rule file's own commands parse, and are what the docs say.
+        let macos = parse(MACOS).unwrap();
+        let own: Vec<(&str, &str)> = macos
+            .iter()
+            .filter_map(|r| Some((r.id.as_str(), r.own_cleanup.as_deref()?)))
+            .collect();
+        assert_eq!(
+            own,
+            [
+                ("uv-cache", "uv cache prune"),
+                ("pnpm-store", "pnpm store prune"),
+                ("homebrew-downloads", "brew cleanup")
+            ]
+        );
+
+        // Nothing that starts a program in core names the field, so nothing
+        // can run it. The field is read only in this file and by the planner,
+        // which copies it into its report.
+        // Spelled in two halves so this file does not match itself.
+        let starts = [["Command", "::new"].concat(), ["program", "::run"].concat()];
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut readers = Vec::new();
+        let mut stack = vec![src];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    if text.contains("own_cleanup") {
+                        assert!(
+                            !starts.iter().any(|name| text.contains(name.as_str())),
+                            "{} names own_cleanup and starts programs",
+                            path.display()
+                        );
+                        readers.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        readers.sort();
+        assert_eq!(readers, ["mod.rs", "rules.rs"]);
     }
 
     #[test]

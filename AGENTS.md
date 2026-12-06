@@ -78,7 +78,8 @@ crates/core          deskit-core: all logic. No UI, no printing.
     ├── analyze/     disk usage (read-only)
     │   ├── mod.rs       scan(): one report when the whole walk is done
     │   ├── live.rs      Live: a scan readable while it runs, for the explorer
-    │   └── marks.rs     Marker: which entries a cleanup rule or purge kind covers
+    │   ├── marks.rs     Marker: which entries a cleanup rule or purge kind covers
+    │   └── saved.rs     scan_or_saved(): the last result for a folder, used for 10 minutes while its top is unchanged; forgotten by every move, undo and release
     ├── fsutil.rs    size measuring shared by analyze, clean and purge
     ├── held/        shared by every command that removes files
     │   ├── mod.rs       the checked move, hold policy, undo
@@ -86,7 +87,11 @@ crates/core          deskit-core: all logic. No UI, no printing.
     │   ├── delete.rs    deleting from holding: frees what it can, names what refuses
     │   └── keep.rs      the user's keep list file
     ├── clean/       caches and logs in known places
-    │   ├── mod.rs       plan(): what a clean would do; Coverage: whether a rule covers a path
+    │   ├── mod.rs       plan(): what a clean would do (rules that are off found, measured only when
+    │   │                asked); measure_rule(): one rule, when the list asks; Coverage: whether a
+    │   │                rule covers a path
+    │   ├── notes/       what clean leaves to other tools: a closed list of fixed places (places.rs),
+    │   │                measured on a thread of their own; read-only, never in a plan or a total
     │   ├── rules.rs     rule format and parsing
     │   ├── pattern.rs   rule path patterns
     │   ├── guard.rs     what can never be cleaned
@@ -152,6 +157,7 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 1. Add it to the right file in `crates/core/rules/`. Every rule needs a `recovery` value stating what removal costs the user.
 2. Only `recovery = "automatic"` rules may be on by default. Anything with a cost (`download`, `slow`, `never`) must have `default = false`; a test enforces this.
 3. If the app may be running while its files are removed, set `idle_minutes`.
+   If the owning tool has its own command that removes less and keeps what is in use, name it in `own_cleanup` (verified in the tool's `--help`); Deskit only shows it.
 4. Check it with `dkit clean --rules` and `dkit clean --dry-run`.
 5. If the guard refuses the location, stop and reconsider rather than loosening the guard.
 

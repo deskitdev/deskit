@@ -7,11 +7,11 @@ use std::io::{IsTerminal, Write};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use clap::builder::styling::{AnsiColor, Style as HelpStyle, Styles};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use deskit_core::held::{self, HOLD_PERIOD, Hold, KeepList, Released, Store};
 use deskit_core::install::{Install, Origin};
 use deskit_core::{
@@ -194,6 +194,9 @@ enum Command {
         /// Number of largest files to list.
         #[arg(long, default_value_t = 10)]
         top_files: usize,
+        /// Scan again, even when a result from the last 10 minutes is saved.
+        #[arg(long)]
+        fresh: bool,
     },
     /// Remove caches, logs and leftovers that are safe to lose.
     ///
@@ -376,7 +379,7 @@ struct InstallersArgs {
     )]
     min_age: u32,
     /// With --dry-run, list every file instead of the largest few.
-    #[arg(long, requires = "dry_run")]
+    #[arg(long)]
     all: bool,
     /// List the kinds of installer Deskit recognises, then exit.
     #[arg(long)]
@@ -436,7 +439,7 @@ struct PurgeArgs {
     #[arg(long, value_name = "DAYS", default_value_t = 30)]
     min_age: u32,
     /// With --dry-run, list every folder instead of the largest few.
-    #[arg(long, requires = "dry_run")]
+    #[arg(long)]
     all: bool,
     /// List the kinds of folder purge looks for, then exit.
     #[arg(long)]
@@ -464,8 +467,12 @@ struct CleanArgs {
     #[arg(long, value_name = "RULE")]
     skip: Vec<String>,
     /// With --dry-run, list every item instead of the largest few per rule.
-    #[arg(long, requires = "dry_run")]
+    #[arg(long)]
     all: bool,
+    /// With --dry-run, also measure the rules that are not included, to
+    /// show their sizes. Large package caches can make this take minutes.
+    #[arg(long)]
+    sizes: bool,
     /// List the cleanup rules and what they cover, then exit.
     #[arg(long)]
     rules: bool,
@@ -473,6 +480,18 @@ struct CleanArgs {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some((name, option)) = cli.command.as_ref().and_then(Command::preview_option_alone) {
+        let mut command = Cli::command();
+        command.build();
+        let message = format!(
+            "{option} changes only what a preview lists, so it needs --dry-run. \
+             Preview with `dkit {name} --dry-run {option}`, or leave {option} out."
+        );
+        if let Some(sub) = command.find_subcommand_mut(name) {
+            sub.error(clap::error::ErrorKind::MissingRequiredArgument, message)
+                .exit();
+        }
+    }
     let json = cli.json;
     // Agents, scripts and pipes get plain output; only a person at a terminal
     // gets the interactive view.
@@ -536,6 +555,30 @@ fn start_debug(cli: &Cli, mode: Mode) -> Result<Option<PathBuf>> {
 }
 
 impl Command {
+    /// The command's name and an option given that only changes what its
+    /// preview lists, when `--dry-run` was not given. Checked here rather
+    /// than with clap's `requires`: clap waives a requirement when anything
+    /// given conflicts with what is required, and `--yes` conflicts with
+    /// `--dry-run`, so `--yes --all` was taken and `--all` ignored. Declaring
+    /// a conflict with `--yes` instead waives `--release`'s need of `--yes`.
+    fn preview_option_alone(&self) -> Option<(&'static str, &'static str)> {
+        let (name, dry_run, options) = match self {
+            Command::Clean(args) => (
+                "clean",
+                args.dry_run,
+                vec![("--all", args.all), ("--sizes", args.sizes)],
+            ),
+            Command::Purge(args) => ("purge", args.dry_run, vec![("--all", args.all)]),
+            Command::Installers(args) => ("installers", args.dry_run, vec![("--all", args.all)]),
+            _ => return None,
+        };
+        if dry_run {
+            return None;
+        }
+        let (option, _) = options.into_iter().find(|&(_, given)| given)?;
+        Some((name, option))
+    }
+
     /// Whether this command, typed at a terminal, takes the terminal over
     /// with a full-screen view. The ones that print a report do not.
     fn opens_screen(&self) -> bool {
@@ -614,18 +657,35 @@ fn run_command(mode: Mode, command: Command) -> Result<()> {
             path,
             limit,
             top_files,
+            fresh,
         } => {
             let root = path.unwrap_or_else(|| PathBuf::from("."));
-            let mut report = analyze::scan(&root, &analyze::Options { top_files })?;
-            // Says which entries a cleanup command covers. A machine with
-            // no home folder to resolve the rules against gets the sizes
-            // without the marks.
-            if let Ok(env) = Env::from_system() {
-                analyze::Marker::new(&env).mark(&mut report);
-            }
+            let options = analyze::Options { top_files };
+            let now = SystemTime::now();
+            // A saved result from the last few minutes answers at once, and
+            // says how old it is. A machine with no home folder has nowhere
+            // to keep one, nor to resolve the rules against: it gets a scan,
+            // and the sizes without the marks.
+            let scanned = match Env::from_system() {
+                Ok(env) => {
+                    let mut scanned = analyze::scan_or_saved(&env, &root, &options, fresh, now)?;
+                    // Marked every time: the rules may have changed since.
+                    analyze::Marker::new(&env).mark(&mut scanned.report);
+                    scanned
+                }
+                Err(_) => analyze::Scanned {
+                    report: analyze::scan(&root, &options)?,
+                    from_saved: false,
+                    scanned_unix: now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+                },
+            };
+            let age = scanned.from_saved.then(|| {
+                let made = UNIX_EPOCH + Duration::from_secs(scanned.scanned_unix);
+                now.duration_since(made).unwrap_or_default()
+            });
             // JSON consumers get every entry; --limit only trims the text view.
-            emit(mode, &report, || {
-                plain::analyze::render(&report, limit, Style::detect())
+            emit(mode, &scanned, || {
+                plain::analyze::render(&scanned.report, limit, age, Style::detect())
             })
         }
         Command::Clean(args) => run_clean(mode, args),
@@ -1143,7 +1203,16 @@ struct DryRun<'a> {
     dry_run: bool,
     #[serde(flatten)]
     plan: &'a clean::Plan,
+    /// Space clean leaves to other tools. Never part of the plan.
+    notes: &'a [clean::notes::Note],
+    /// Places still being measured when the plan was ready, left out.
+    notes_unfinished: &'a [&'static str],
 }
+
+/// How long a preview waits for its notes once its own plan is ready. They
+/// run beside the plan, so this matters only when the plan is quicker than
+/// they are; on a developer's Mac they take about three seconds in all.
+const NOTES_WAIT: Duration = Duration::from_secs(2);
 
 /// JSON shape for a clean that was carried out.
 #[derive(Serialize)]
@@ -1171,30 +1240,45 @@ fn run_clean(mode: Mode, args: CleanArgs) -> Result<()> {
     let env = Env::from_system()?;
     let keep = KeepList::load(&env)?;
     let env = env.with_keep(keep.paths);
-    let options = clean::Options {
-        include: args.include,
-        skip: args.skip,
-        selected_only: false,
+    // Rules that are not part of the clean are found but not measured unless
+    // sizes are asked for: measuring a large package cache nobody included
+    // was most of a preview's time. The review screen measures one when it
+    // is opened or ticked there, and carries it out only once it has.
+    let options = |unselected| clean::Options {
+        include: args.include.clone(),
+        skip: args.skip.clone(),
+        unselected,
     };
     // Free space is a nicety; every report is still useful without it.
     let disk = || status::disk_for(env.home()).ok().flatten();
 
     if args.dry_run {
         let started = Instant::now();
-        let plan = scan(mode, &rules, &env, &options)?;
+        let unselected = if args.sizes {
+            clean::Unselected::Measure
+        } else {
+            clean::Unselected::Find
+        };
+        let notes = clean::notes::start(&env);
+        let plan = scan(mode, &rules, &env, &options(unselected))?;
+        let notes = notes.wait(NOTES_WAIT);
+        let elapsed = started.elapsed();
         let disk = disk();
         return emit(
             mode,
             &DryRun {
                 dry_run: true,
                 plan: &plan,
+                notes: &notes.notes,
+                notes_unfinished: &notes.unfinished,
             },
             || {
                 let context = plain::clean::Context {
                     home: env.home(),
                     all: args.all,
-                    elapsed: Some(started.elapsed()),
+                    elapsed: Some(elapsed),
                     disk: disk.as_ref(),
+                    notes: Some(&notes),
                 };
                 plain::clean::render(&plan, &context, Style::detect())
             },
@@ -1203,10 +1287,11 @@ fn run_clean(mode: Mode, args: CleanArgs) -> Result<()> {
 
     let (targets, hold) = if args.yes {
         (
-            scan(mode, &rules, &env, &options)?.selected_targets(),
+            scan(mode, &rules, &env, &options(clean::Unselected::Find))?.selected_targets(),
             hold_from(args.release, args.hold),
         )
     } else if mode.interactive {
+        let options = options(clean::Unselected::Find);
         match tui::clean::run(rules.clone(), env.clone(), options, disk())? {
             Some(choice) => (choice.targets, choice.hold),
             None => return Err(Cancelled.into()),

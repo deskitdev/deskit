@@ -71,7 +71,7 @@ dkit release --yes --json           # delete everything being held
 dkit release <run-id> --yes --json
 ```
 
-`--include <rule>` and `--skip <rule>` narrow or widen a clean; both can be repeated.
+`--include <rule>` and `--skip <rule>` narrow or widen a clean; both can be repeated. `--sizes` makes a dry run measure the rules that are not included as well. `--sizes` and `--all` (for `clean`, `purge` and `installers`) only shape a preview: without `--dry-run` they are refused, with `--yes` too, and the command exits with status 2.
 
 ```sh
 dkit keep add <path>... --json      # never clean these
@@ -121,23 +121,59 @@ Only use `--release` or `dkit release` when the person asks for the space to be 
       "category": "caches",
       "recovery": "automatic",
       "selected": true,
+      "measured": true,
       "bytes": 6657199309,
       "file_count": 48211,
       "items": [
         { "path": "/Users/sam/Library/Caches/Example", "bytes": 2254857830, "is_dir": true, "file_count": 9120 }
       ],
       "unreadable": []
+    },
+    {
+      "rule_id": "uv-cache",
+      "name": "uv package cache",
+      "description": "Python packages uv has downloaded and built. They are fetched again when needed.",
+      "category": "developer",
+      "recovery": "download",
+      "selected": false,
+      "measured": false,
+      "bytes": null,
+      "file_count": null,
+      "items": [
+        { "path": "/Users/sam/.cache/uv", "bytes": null, "is_dir": true, "file_count": null }
+      ],
+      "unreadable": [],
+      "own_cleanup": "uv cache prune"
     }
   ],
   "skipped": [
     { "rule_id": "app-caches", "path": "/Users/sam/Library/Caches/link", "reason": "is a symbolic link" }
-  ]
+  ],
+  "notes": [
+    {
+      "id": "pyenv_versions",
+      "title": "Python versions (pyenv)",
+      "bytes": 1577865216,
+      "count": 2,
+      "paths": ["/Users/sam/.pyenv/versions/3.12.2", "/Users/sam/.pyenv/versions/3.14.2"],
+      "handled_by": "tool",
+      "command": "pyenv uninstall <version>",
+      "place": null,
+      "cost": "Built again when needed; a project pinned to one waits for it.",
+      "why_no_size": null
+    }
+  ],
+  "notes_unfinished": []
 }
 ```
 
 - `total_bytes` and `item_count` cover groups with `"selected": true` only.
 - `recovery` is one of `automatic`, `download`, `slow`, `never`.
 - `unreadable` lists folders the rule could not open; their contents are missing from `items`.
+- **Rules that are not selected are found but not measured**, so the preview takes seconds rather than minutes. Such a group has `"measured": false`, and its `bytes`, `file_count` and each item's `bytes` and `file_count` are `null`: not measured, never zero. Its `items` are what its folders hold, before its age limit and the check for a running app, which need a measurement. Add `--sizes` to measure every rule (`"measured": true` throughout), or `--include <rule>` to measure one as part of the plan. A selected group is always measured.
+- `own_cleanup`, present on a few rules, is the tool's own command that removes less than the rule and keeps what is still in use. It is text for the person; Deskit never runs it.
+- `notes` lists space clean leaves to other tools: never part of the plan, never in `total_bytes`, and not removable by any `dkit` command. Each has an `id`, a `title`, `bytes` (`null` when it could not be read, with the reason in `why_no_size`), a `count` of versions or devices where that applies, the `paths` it covers, `handled_by` (`tool`, `system`, `dkit` or `person`), and a `command` for the person to type or a `place` in an app's menus. Never offer to remove these: give the person the command or the place. It holds every note found, of any size; the text report shows only those of 1 GB or more.
+- `notes_unfinished` names places still being measured when the plan was ready. They are left out of `notes`; it is almost always empty.
 
 `dkit clean --yes --json`
 
@@ -369,7 +405,7 @@ dkit status --json --watch | while read -r line; do ...; done
 
 `dkit doctor --json` has `checked_unix`, `checks` and `limits`. Each check has `id`, `title`, `state` (`ok`, `note` or `unknown`), `summary`, `items` and `advice`. The exit code is `0` whatever the checks say. See [Doctor](commands/doctor.md#output).
 
-`dkit analyze --json` has `root`, `total_bytes`, `file_count`, `dir_count`, `unreadable` (how many entries could not be read), `entries` and `largest_files`. `entries` are the direct children of `root`, largest first. Each has `name`, `path`, `bytes`, `is_dir` and `file_count`, and one that a cleanup command covers also has `covered_by`:
+`dkit analyze --json` has `root`, `total_bytes`, `file_count`, `dir_count`, `unreadable` (how many entries could not be read), `entries`, `largest_files`, `from_saved` and `scanned_unix`. `from_saved` is `true` when the report is one saved by an earlier `dkit analyze` of the same folder, less than 10 minutes old and with nothing directly inside the folder changed since; `scanned_unix` is when the count it comes from started, in seconds since 1970. Add `--fresh` to count again whatever is saved, for instance after changing files yourself. Commands that remove or put back files forget every saved result first. See [Disk analyzer](commands/analyze.md#a-saved-result). `entries` are the direct children of `root`, largest first. Each has `name`, `path`, `bytes`, `is_dir` and `file_count`, and one that a cleanup command covers also has `covered_by`:
 
 ```json
 { "name": "node_modules", "path": "/Users/sam/code/shop/node_modules", "bytes": 4294967296, "is_dir": true, "file_count": 48211,

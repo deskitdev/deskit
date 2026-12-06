@@ -3,9 +3,16 @@
 //!
 //! This screen only chooses. It returns the selection and the caller does
 //! the cleaning, so nothing is moved while the full-screen view is up.
+//!
+//! For a clean, the rules that are off are found and not measured before the
+//! list shows: measuring a large package cache nobody asked for took most of
+//! two minutes on one developer's Mac. A rule that is off is measured when it
+//! is opened or ticked, one at a time on a thread of its own, and nothing of
+//! it is carried out until its measurement is in, with every check that
+//! brings (its age limit, whether its app is running).
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -39,6 +46,21 @@ enum Row {
     Item(usize, usize),
 }
 
+/// Where a group's sizes stand. Only a clean's rules that are off start
+/// as `Found`; every other group is measured from the start.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Sizing {
+    Measured,
+    /// Found without measuring: its items are where the rule points, with no
+    /// size, and some may be left out once measured.
+    Found,
+    /// Opened or ticked, so it is measured next.
+    Wanted,
+    Measuring,
+    /// The measurement failed, with why. It cannot be ticked.
+    Failed(String),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tick {
     All,
@@ -66,6 +88,11 @@ pub struct Review {
     /// False when the command holds everything whatever is pressed, so the
     /// confirmation offers no other way.
     hold_choice: bool,
+    /// Per group, whether its sizes are in.
+    sizing: Vec<Sizing>,
+    /// Enter was pressed while a ticked rule was still to be measured: the
+    /// confirmation opens once every ticked rule is.
+    waiting: bool,
 }
 
 impl Review {
@@ -87,8 +114,18 @@ impl Review {
             .collect();
         let mut list = ListState::default();
         list.select((!order.is_empty()).then_some(0));
+        let sizing = plan
+            .groups
+            .iter()
+            .map(|g| match g.measured {
+                true => Sizing::Measured,
+                false => Sizing::Found,
+            })
+            .collect();
         Self {
             expanded: vec![false; plan.groups.len()],
+            sizing,
+            waiting: false,
             plan,
             order,
             checked,
@@ -132,10 +169,12 @@ impl Review {
                             category: Category::Caches,
                             recovery: item.recovery,
                             selected: item.selected,
+                            measured: true,
                             bytes: 0,
                             file_count: 0,
                             items: Vec::new(),
                             unreadable: Vec::new(),
+                            own_cleanup: None,
                         });
                         checked.push(Vec::new());
                         groups.len() - 1
@@ -182,6 +221,7 @@ impl Review {
                 category: Category::Developer,
                 recovery: kind.recovery,
                 selected: of_kind.iter().any(|f| f.selected),
+                measured: true,
                 bytes: of_kind.iter().map(|f| f.bytes).sum(),
                 file_count: of_kind.iter().map(|f| f.file_count).sum(),
                 items: of_kind
@@ -194,6 +234,7 @@ impl Review {
                     })
                     .collect(),
                 unreadable: Vec::new(),
+                own_cleanup: None,
             });
             checked.push(of_kind.iter().map(|f| f.selected).collect());
             notes.push(of_kind.iter().map(|f| idle_text(f.idle_days)).collect());
@@ -227,6 +268,7 @@ impl Review {
                 category: Category::Temp,
                 recovery: kind.recovery,
                 selected: of_kind.iter().any(|f| f.selected),
+                measured: true,
                 bytes: of_kind.iter().map(|f| f.bytes).sum(),
                 file_count: of_kind.len() as u64,
                 items: of_kind
@@ -239,6 +281,7 @@ impl Review {
                     })
                     .collect(),
                 unreadable: Vec::new(),
+                own_cleanup: None,
             });
             checked.push(of_kind.iter().map(|f| f.selected).collect());
             notes.push(of_kind.iter().map(|f| age_text(f.age_days)).collect());
@@ -317,10 +360,17 @@ impl Review {
         self.checked.iter().flatten().filter(|&&c| c).count()
     }
 
+    /// What is ticked, from rules that were measured only. A rule that was
+    /// found and not measured has not had its age limit or its running-app
+    /// check, so nothing of it is ever handed on; the confirmation waits for
+    /// it instead (`waiting`).
     pub fn targets(&self) -> Vec<Target> {
         let mut targets = Vec::new();
         for &g in &self.order {
             let group = &self.plan.groups[g];
+            if !group.measured || self.sizing[g] != Sizing::Measured {
+                continue;
+            }
             for (i, item) in group.items.iter().enumerate() {
                 if self.checked[g][i] {
                     targets.push(group.target(item));
@@ -338,21 +388,145 @@ impl Review {
     }
 
     fn toggle(&mut self) {
-        match self.current() {
-            Some(Row::Group(g)) => {
+        let Some(row) = self.current() else {
+            return;
+        };
+        let (Row::Group(g) | Row::Item(g, _)) = row;
+        if let Sizing::Failed(why) = &self.sizing[g] {
+            self.notice = Some(format!(
+                "{} could not be measured: {why}",
+                self.plan.groups[g].name
+            ));
+            return;
+        }
+        match row {
+            Row::Group(g) => {
                 // A partly ticked group becomes fully ticked first.
                 let on = self.tick(g) != Tick::All;
                 self.checked[g].fill(on);
             }
-            Some(Row::Item(g, i)) => self.checked[g][i] = !self.checked[g][i],
-            None => {}
+            Row::Item(g, i) => self.checked[g][i] = !self.checked[g][i],
+        }
+        if self.tick(g) != Tick::None {
+            self.want(g);
         }
     }
 
     fn set_all(&mut self, on: bool) {
-        for &g in &self.order {
-            self.checked[g].fill(on);
+        for g in self.order.clone() {
+            if !matches!(self.sizing[g], Sizing::Failed(_)) {
+                self.checked[g].fill(on);
+                if on {
+                    self.want(g);
+                }
+            }
         }
+    }
+
+    /// Asks for a group that was only found to be measured.
+    fn want(&mut self, g: usize) {
+        if self.sizing[g] == Sizing::Found {
+            self.sizing[g] = Sizing::Wanted;
+        }
+    }
+
+    /// True while a rule waits to be measured or is being measured.
+    fn busy(&self) -> bool {
+        self.sizing
+            .iter()
+            .any(|s| matches!(s, Sizing::Wanted | Sizing::Measuring))
+    }
+
+    /// Ticked groups whose sizes are not in.
+    fn ticked_unmeasured(&self) -> Vec<usize> {
+        self.order
+            .iter()
+            .copied()
+            .filter(|&g| self.sizing[g] != Sizing::Measured && self.tick(g) != Tick::None)
+            .collect()
+    }
+
+    /// The next rule to measure, when none is being measured: a ticked one
+    /// before one only opened, each in the list's order. One at a time, as
+    /// two walks at once share one pool of threads and either may give up
+    /// waiting for it.
+    fn next_to_measure(&mut self) -> Option<String> {
+        if self.sizing.contains(&Sizing::Measuring) {
+            return None;
+        }
+        let wanted = |g: &usize| self.sizing[*g] == Sizing::Wanted;
+        let g = self
+            .order
+            .iter()
+            .copied()
+            .filter(wanted)
+            .find(|&g| self.tick(g) != Tick::None)
+            .or_else(|| self.order.iter().copied().find(wanted))?;
+        self.sizing[g] = Sizing::Measuring;
+        Some(self.plan.groups[g].rule_id.clone())
+    }
+
+    /// Takes in a rule's measurement. Its items are now what the measurement
+    /// found, which may be fewer than were found before; a tick carries over
+    /// by path.
+    fn measured(&mut self, rule_id: &str, result: std::result::Result<Group, String>) {
+        let Some(g) = (0..self.plan.groups.len()).find(|&g| {
+            self.plan.groups[g].rule_id == rule_id && self.sizing[g] == Sizing::Measuring
+        }) else {
+            return;
+        };
+        let name = self.plan.groups[g].name.clone();
+        match result {
+            Ok(mut group) if group.measured => {
+                let whole = self.tick(g) == Tick::All;
+                let before = &self.plan.groups[g];
+                let checked = group
+                    .items
+                    .iter()
+                    .map(|item| {
+                        before
+                            .items
+                            .iter()
+                            .position(|old| old.path == item.path)
+                            .map_or(whole, |i| self.checked[g][i])
+                    })
+                    .collect();
+                if group.items.is_empty() && self.tick(g) != Tick::None {
+                    self.notice = Some(format!(
+                        "Measured, {name} has nothing to clean: what it found is recent, in use or gone."
+                    ));
+                }
+                group.selected = before.selected;
+                self.plan.groups[g] = group;
+                self.checked[g] = checked;
+                self.sizing[g] = Sizing::Measured;
+            }
+            Ok(_) => self.fail(g, "it came back unmeasured".into()),
+            Err(why) => self.fail(g, why),
+        }
+        let rows = self.rows().len();
+        if self.list.selected().is_some_and(|i| i >= rows) {
+            self.list.select(rows.checked_sub(1));
+        }
+        if self.waiting && self.ticked_unmeasured().is_empty() {
+            self.waiting = false;
+            if self.selected_count() > 0 {
+                self.confirming = true;
+            }
+        }
+    }
+
+    fn fail(&mut self, g: usize, why: String) {
+        log::debug!(
+            "clean: rule {} could not be measured: {why}",
+            self.plan.groups[g].rule_id
+        );
+        self.notice = Some(format!(
+            "{} could not be measured, so it is unticked: {why}",
+            self.plan.groups[g].name
+        ));
+        self.checked[g].fill(false);
+        self.sizing[g] = Sizing::Failed(why);
     }
 
     fn select_row(&mut self, row: Row) {
@@ -364,6 +538,7 @@ impl Review {
     fn expand(&mut self) {
         if let Some(Row::Group(g)) = self.current() {
             self.expanded[g] = true;
+            self.want(g);
         }
     }
 
@@ -393,6 +568,15 @@ impl Review {
         self.notice = None;
         if is_ctrl_c(&key) {
             return Some(None);
+        }
+        if self.waiting {
+            if matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q')
+            ) {
+                self.waiting = false;
+            }
+            return None;
         }
         if self.confirming {
             match key.code {
@@ -426,8 +610,10 @@ impl Review {
             KeyCode::Enter => {
                 if self.selected_count() == 0 {
                     self.notice = Some("Nothing is ticked. Press space to tick an item.".into());
-                } else {
+                } else if self.ticked_unmeasured().is_empty() {
                     self.confirming = true;
+                } else {
+                    self.waiting = true;
                 }
             }
             _ => {}
@@ -443,20 +629,35 @@ impl Review {
     }
 }
 
+/// The review of a clean. The rules that are on are measured before the list
+/// shows; those that are off are found, and each is measured when it is
+/// opened or ticked (`options.unselected` is set here, whatever it was).
 pub fn run(
     rules: Vec<Rule>,
     env: Env,
     options: Options,
     disk: Option<Disk>,
 ) -> Result<Option<Choice>> {
-    review_after(move |say| {
+    let options = Options {
+        unselected: clean::Unselected::Find,
+        ..options
+    };
+    let measure: Measure = Box::new({
+        let (rules, env, options) = (rules.clone(), env.clone(), options.clone());
+        move |id: &str| {
+            clean::measure_rule(&rules, &env, &options, id, SystemTime::now())
+                .map_err(|e| e.to_string())
+        }
+    });
+    let job = move |say: &dyn Fn(&str)| {
         let home = env.home().to_path_buf();
         let now = SystemTime::now();
         let plan = clean::plan_with_progress(&rules, &env, &options, now, &mut |rule| {
             say(&rule.name);
         })?;
         Ok(Review::new(plan, home, disk))
-    })
+    };
+    review_after(job, Some(measure))
 }
 
 /// The same review, over one or more apps and what each left behind.
@@ -465,7 +666,7 @@ pub fn run_uninstall(
     home: PathBuf,
     disk: Option<Disk>,
 ) -> Result<Option<Choice>> {
-    review_after(move |_| Ok(Review::for_uninstall(&plans, home, disk)))
+    review_after(move |_| Ok(Review::for_uninstall(&plans, home, disk)), None)
 }
 
 /// The same review, over the build folders `dkit purge` finds.
@@ -475,14 +676,17 @@ pub fn run_purge(
     options: purge::Options,
     disk: Option<Disk>,
 ) -> Result<Option<Choice>> {
-    review_after(move |say| {
-        let home = env.home().to_path_buf();
-        let now = SystemTime::now();
-        let plan = purge::plan_with_progress(&roots, &env, &options, now, &mut |dir| {
-            say(&squeeze(&tilde(dir, &home), 60));
-        })?;
-        Ok(Review::for_purge(&plan, home, disk))
-    })
+    review_after(
+        move |say| {
+            let home = env.home().to_path_buf();
+            let now = SystemTime::now();
+            let plan = purge::plan_with_progress(&roots, &env, &options, now, &mut |dir| {
+                say(&squeeze(&tilde(dir, &home), 60));
+            })?;
+            Ok(Review::for_purge(&plan, home, disk))
+        },
+        None,
+    )
 }
 
 /// The same review, over the installer files `dkit installers` finds.
@@ -491,21 +695,82 @@ pub fn run_installers(
     options: installers::Options,
     disk: Option<Disk>,
 ) -> Result<Option<Choice>> {
-    review_after(move |say| {
-        say("Downloads and Desktop");
-        let home = env.home().to_path_buf();
-        let plan = installers::plan(&env, &options, SystemTime::now());
-        Ok(Review::for_installers(&plan, home, disk))
-    })
+    review_after(
+        move |say| {
+            say("Downloads and Desktop");
+            let home = env.home().to_path_buf();
+            let plan = installers::plan(&env, &options, SystemTime::now());
+            Ok(Review::for_installers(&plan, home, disk))
+        },
+        None,
+    )
+}
+
+/// Measures one rule of a clean by its id, as [`clean::measure_rule`] does.
+type Measure = Box<dyn Fn(&str) -> std::result::Result<Group, String> + Send>;
+
+/// Measures rules one at a time on a thread of its own, as the review asks.
+/// The thread ends when the review does; a walk under way then finishes on
+/// its own, reading only.
+struct Measurer {
+    ask: Sender<String>,
+    answers: Receiver<(String, std::result::Result<Group, String>)>,
+}
+
+impl Measurer {
+    fn start(measure: Measure) -> Self {
+        let (ask, asked) = mpsc::channel::<String>();
+        let (answer, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            for id in asked {
+                let result = measure(&id);
+                if answer.send((id, result)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { ask, answers }
+    }
+
+    /// Hands the review whatever has been measured, and asks for the next
+    /// rule it wants. A thread that has stopped fails what it was asked.
+    fn serve(&self, review: &mut Review) {
+        loop {
+            match self.answers.try_recv() {
+                Ok((id, result)) => review.measured(&id, result),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    stopped(review);
+                    break;
+                }
+            }
+        }
+        if let Some(id) = review.next_to_measure()
+            && self.ask.send(id.clone()).is_err()
+        {
+            review.measured(&id, Err("measuring stopped unexpectedly".into()));
+        }
+    }
+}
+
+fn stopped(review: &mut Review) {
+    for g in 0..review.sizing.len() {
+        if review.sizing[g] == Sizing::Measuring {
+            let id = review.plan.groups[g].rule_id.clone();
+            review.measured(&id, Err("measuring stopped unexpectedly".into()));
+        }
+    }
 }
 
 /// Runs `job` to build the review while showing what it says it is looking
-/// at, then lets the user tick and confirm.
+/// at, then lets the user tick and confirm. With `measure`, rules the job
+/// only found are measured as the person opens or ticks them.
 fn review_after(
     job: impl FnOnce(&dyn Fn(&str)) -> deskit_core::Result<Review> + Send + 'static,
+    measure: Option<Measure>,
 ) -> Result<Option<Choice>> {
     let mut terminal = ratatui::init();
-    let result = session(&mut terminal, job);
+    let result = session(&mut terminal, job, measure);
     ratatui::restore();
     result
 }
@@ -513,13 +778,22 @@ fn review_after(
 fn session(
     terminal: &mut DefaultTerminal,
     job: impl FnOnce(&dyn Fn(&str)) -> deskit_core::Result<Review> + Send + 'static,
+    measure: Option<Measure>,
 ) -> Result<Option<Choice>> {
     let Some(mut review) = scan(terminal, job)? else {
         return Ok(None);
     };
+    let measurer = measure.map(Measurer::start);
     loop {
+        if let Some(measurer) = &measurer {
+            measurer.serve(&mut review);
+        }
         terminal.draw(|frame| draw(frame, &mut review))?;
-        if let Event::Key(key) = event::read()?
+        // While a rule is being measured, look up now and then to take its
+        // size in; otherwise wait for a key.
+        let key_ready = !review.busy() || event::poll(Duration::from_millis(100))?;
+        if key_ready
+            && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
             && let Some(result) = review.on_key(key)
         {
@@ -552,7 +826,13 @@ fn scan(
     let started = Instant::now();
     loop {
         match result.try_recv() {
-            Ok(review) => return Ok(Some(review?)),
+            Ok(review) => {
+                log::debug!(
+                    "review: the list shows after {:.3} s",
+                    started.elapsed().as_secs_f64()
+                );
+                return Ok(Some(review?));
+            }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => anyhow::bail!("the scan stopped unexpectedly"),
         }
@@ -636,6 +916,13 @@ pub fn draw(frame: &mut Frame, review: &mut Review) {
         ),
         dim(format!(" · {} items", review.selected_count())),
     ];
+    let unmeasured = review.ticked_unmeasured().len();
+    if unmeasured > 0 {
+        head.push(dim(format!(
+            " · {unmeasured} {} still to measure",
+            if unmeasured == 1 { "rule" } else { "rules" }
+        )));
+    }
     if let Some(disk) = &review.disk {
         head.push(dim(format!(
             " · {} free now → {} after",
@@ -674,6 +961,19 @@ pub fn draw(frame: &mut Frame, review: &mut Review) {
             format!(" {notice}"),
             Style::new().fg(Color::Yellow),
         ))
+    } else if review.waiting {
+        let names: Vec<&str> = review
+            .ticked_unmeasured()
+            .into_iter()
+            .map(|g| review.plan.groups[g].name.as_str())
+            .collect();
+        Line::from(vec![
+            Span::styled(
+                format!(" Measuring {} before asking", names.join(", ")),
+                Style::new().fg(Color::Yellow),
+            ),
+            dim(" · esc to go back"),
+        ])
     } else {
         hints(&[
             ("↑↓", "move"),
@@ -697,8 +997,12 @@ fn row_line(review: &Review, row: Row, name_width: usize) -> Line<'static> {
             let group = &review.plan.groups[g];
             let fold = if review.expanded[g] { "▾ " } else { "▸ " };
             let ticked = review.group_selected_bytes(g);
+            let sizing = &review.sizing[g];
+            let measured = *sizing == Sizing::Measured;
             // Show what is ticked; when that is only part, show the whole too.
-            let size = if ticked == group.bytes || ticked == 0 {
+            let size = if !measured {
+                format!("{:>9}", "–")
+            } else if ticked == group.bytes || ticked == 0 {
                 format!("{:>9}", format::bytes(group.bytes))
             } else {
                 format!("{:>9}", format::bytes(ticked))
@@ -719,8 +1023,17 @@ fn row_line(review: &Review, row: Row, name_width: usize) -> Line<'static> {
                 )),
                 recovery_span(group.recovery),
             ];
-            if ticked != group.bytes && ticked != 0 {
-                spans.push(dim(format!("  of {}", format::bytes(group.bytes))));
+            match sizing {
+                Sizing::Measured if ticked != group.bytes && ticked != 0 => {
+                    spans.push(dim(format!("  of {}", format::bytes(group.bytes))));
+                }
+                Sizing::Measured => {}
+                Sizing::Found => spans.push(dim("  not measured · → or space measures it")),
+                Sizing::Wanted => spans.push(dim("  to be measured")),
+                Sizing::Measuring => {
+                    spans.push(Span::styled("  measuring…", Style::new().fg(ACCENT)))
+                }
+                Sizing::Failed(_) => spans.push(dim("  could not be measured")),
             }
             Line::from(spans)
         }
@@ -735,7 +1048,10 @@ fn row_line(review: &Review, row: Row, name_width: usize) -> Line<'static> {
             Line::from(vec![
                 Span::raw("      "),
                 tick_span(if on { Tick::All } else { Tick::None }),
-                Span::raw(format!("{:>9}  ", format::bytes(item.bytes))),
+                Span::raw(match review.sizing[g] {
+                    Sizing::Measured => format!("{:>9}  ", format::bytes(item.bytes)),
+                    _ => format!("{:>9}  ", "–"),
+                }),
                 if on { Span::raw(path) } else { dim(path) },
                 dim(note.map_or(String::new(), |note| format!("  {note}"))),
             ])
@@ -839,6 +1155,7 @@ mod tests {
             category: Category::Caches,
             recovery,
             selected,
+            measured: true,
             bytes: sizes.iter().sum(),
             file_count: 0,
             items: sizes
@@ -852,6 +1169,7 @@ mod tests {
                 })
                 .collect(),
             unreadable: Vec::new(),
+            own_cleanup: None,
         }
     }
 
@@ -1019,6 +1337,263 @@ mod tests {
         assert!(text.contains("100 GB free now → 106 GB after"), "{text}");
     }
 
+    /// A clean's review as the list first shows it: the rule that is on
+    /// measured, the rules that are off found, with no size.
+    fn lazy_review() -> Review {
+        let found = |id: &str, name: &str, recovery, count: usize| {
+            let mut group = group(id, name, recovery, false, &vec![0; count]);
+            group.measured = false;
+            group
+        };
+        let plan = Plan {
+            total_bytes: 6 * GB,
+            item_count: 2,
+            groups: vec![
+                group(
+                    "caches",
+                    "App caches",
+                    Recovery::Automatic,
+                    true,
+                    &[4 * GB, 2 * GB],
+                ),
+                found("uv", "uv cache", Recovery::Download, 2),
+                found("trash", "Trash", Recovery::Never, 1),
+            ],
+            skipped: Vec::new(),
+        };
+        Review::new(plan, PathBuf::from("/home/sam"), None)
+    }
+
+    /// What measuring `id` would give: its items, of which those listed in
+    /// `kept` survive the age limit and the running-app check.
+    fn measured_group(review: &Review, id: &str, kept: &[(usize, u64)]) -> Group {
+        let found = review.plan.groups.iter().find(|g| g.rule_id == id).unwrap();
+        let mut group = found.clone();
+        group.measured = true;
+        group.items = kept
+            .iter()
+            .map(|&(i, bytes)| Item {
+                bytes,
+                ..found.items[i].clone()
+            })
+            .collect();
+        group.bytes = kept.iter().map(|&(_, bytes)| bytes).sum();
+        group
+    }
+
+    fn select(review: &mut Review, id: &str) {
+        let g = review
+            .plan
+            .groups
+            .iter()
+            .position(|g| g.rule_id == id)
+            .unwrap();
+        review.select_row(Row::Group(g));
+    }
+
+    #[test]
+    fn off_rules_are_listed_as_found_with_no_size_and_nothing_is_measured_unasked() {
+        let mut r = lazy_review();
+        assert_eq!((r.selected_bytes(), r.selected_count()), (6 * GB, 2));
+        assert!(!r.busy());
+        assert_eq!(r.next_to_measure(), None);
+        let text = screen(&mut r);
+        assert!(text.contains("6.0 GB ticked"), "{text}");
+        assert!(
+            text.contains("uv cache") && text.contains("not measured · → or space measures it"),
+            "{text}"
+        );
+        // Moving past a rule asks for nothing either.
+        press(&mut r, KeyCode::Down);
+        press(&mut r, KeyCode::Down);
+        assert!(!r.busy());
+    }
+
+    #[test]
+    fn an_off_rule_is_measured_when_opened_or_ticked_one_at_a_time_ticked_first() {
+        let mut r = lazy_review();
+        select(&mut r, "uv");
+        press(&mut r, KeyCode::Right); // open: wanted, not ticked
+        select(&mut r, "trash");
+        press(&mut r, KeyCode::Char(' ')); // tick: wanted and ticked
+        assert!(r.busy());
+
+        assert_eq!(r.next_to_measure().as_deref(), Some("trash"));
+        assert_eq!(r.next_to_measure(), None, "one at a time");
+        assert!(screen(&mut r).contains("measuring…"));
+        let trash = measured_group(&r, "trash", &[(0, 9 * GB)]);
+        r.measured("trash", Ok(trash));
+        assert_eq!(r.selected_bytes(), 15 * GB);
+
+        assert_eq!(r.next_to_measure().as_deref(), Some("uv"));
+        let uv = measured_group(&r, "uv", &[(1, 3 * GB), (0, GB)]);
+        r.measured("uv", Ok(uv));
+        assert!(!r.busy());
+        assert_eq!(r.next_to_measure(), None);
+        // Opened, not ticked: its size shows and nothing of it is ticked.
+        let text = screen(&mut r);
+        assert!(
+            text.contains("4.0 GB") && !text.contains("not measured"),
+            "{text}"
+        );
+        assert_eq!(r.selected_bytes(), 15 * GB);
+    }
+
+    // The safety of the lazy list: a ticked rule that has only been found
+    // has had no age limit and no running-app check, so nothing of it is
+    // carried out until its measurement is in, and then only what that
+    // measurement kept.
+    #[test]
+    fn a_ticked_rule_is_carried_out_only_once_measured_and_only_what_was_kept() {
+        let mut r = lazy_review();
+        select(&mut r, "uv");
+        press(&mut r, KeyCode::Char(' '));
+        assert_eq!(r.ticked_unmeasured().len(), 1);
+        assert!(screen(&mut r).contains("1 rule still to measure"));
+        // Whatever is ticked, only measured rules are ever handed on.
+        assert!(r.targets().iter().all(|t| t.rule_id == "caches"));
+
+        assert!(press(&mut r, KeyCode::Enter).is_none());
+        assert!(r.waiting && !r.confirming);
+        let text = screen(&mut r);
+        assert!(text.contains("Measuring uv cache before asking"), "{text}");
+        // No key carries it out while it waits; esc goes back to the list.
+        for code in [KeyCode::Enter, KeyCode::Char('y'), KeyCode::Char('f')] {
+            assert!(press(&mut r, code).is_none());
+            assert!(!r.confirming);
+        }
+        press(&mut r, KeyCode::Esc);
+        assert!(!r.waiting && !r.confirming);
+        press(&mut r, KeyCode::Enter);
+        assert!(r.waiting);
+
+        // The measurement left the second item out (too recent, or its app
+        // running): the confirmation opens on what was kept.
+        assert_eq!(r.next_to_measure().as_deref(), Some("uv"));
+        let uv = measured_group(&r, "uv", &[(0, 3 * GB)]);
+        let left = r.plan.groups[1].items[1].path.clone();
+        r.measured("uv", Ok(uv));
+        assert!(!r.waiting && r.confirming);
+        let text = screen(&mut r);
+        assert!(text.contains("Clean 3 items · 9.0 GB?"), "{text}");
+        let choice = press(&mut r, KeyCode::Enter).unwrap().unwrap();
+        let uv: Vec<&Target> = choice
+            .targets
+            .iter()
+            .filter(|t| t.rule_id == "uv")
+            .collect();
+        assert_eq!(uv.len(), 1);
+        assert_eq!(uv[0].bytes, 3 * GB);
+        assert!(choice.targets.iter().all(|t| t.path != left));
+    }
+
+    #[test]
+    fn a_rule_that_could_not_be_measured_is_unticked_and_cannot_be_ticked() {
+        let mut r = lazy_review();
+        select(&mut r, "uv");
+        press(&mut r, KeyCode::Char(' '));
+        press(&mut r, KeyCode::Enter);
+        assert!(r.waiting);
+        assert_eq!(r.next_to_measure().as_deref(), Some("uv"));
+        r.measured("uv", Err("the folder went away".into()));
+        // The rest is still ticked, so the confirmation opens without it.
+        assert!(!r.waiting && r.confirming);
+        assert_eq!(r.tick(1), Tick::None);
+        press(&mut r, KeyCode::Esc);
+        assert!(screen(&mut r).contains("could not be measured"));
+        press(&mut r, KeyCode::Char(' '));
+        assert_eq!(r.tick(1), Tick::None);
+        assert!(
+            r.notice
+                .as_deref()
+                .unwrap()
+                .contains("the folder went away")
+        );
+        press(&mut r, KeyCode::Char('a'));
+        assert_eq!(r.tick(1), Tick::None);
+        assert!(r.targets().iter().all(|t| t.rule_id != "uv"));
+    }
+
+    // The same path with the real planner and the thread that measures,
+    // against a made-up home: no terminal, nothing moved.
+    #[test]
+    fn the_list_measures_an_off_rule_with_the_planner_on_its_own_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let file = |relative: &str| {
+            let path = home.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, [1u8; 5_000]).unwrap();
+            path
+        };
+        file("Library/Caches/app/x");
+        let old = file("Library/Logs/old.log");
+        let new = file("Library/Logs/new.log");
+        let now = SystemTime::now();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(30 * 86_400))
+            .unwrap();
+        let rules = clean::rules::parse(
+            r#"
+            [[rule]]
+            id = "caches"
+            name = "Caches"
+            description = "d"
+            category = "caches"
+            recovery = "automatic"
+            paths = ["~/Library/Caches/*"]
+
+            [[rule]]
+            id = "logs"
+            name = "Old logs"
+            description = "d"
+            category = "logs"
+            recovery = "download"
+            paths = ["~/Library/Logs/*"]
+            min_age_days = 7
+            default = false
+            "#,
+        )
+        .unwrap();
+        let env = Env::new(&home);
+        let options = Options {
+            unselected: clean::Unselected::Find,
+            ..Default::default()
+        };
+        let plan = clean::plan(&rules, &env, &options, now).unwrap();
+        let mut r = Review::new(plan, home.clone(), None);
+        assert_eq!(r.plan.groups[1].items.len(), 2);
+        let measurer = Measurer::start(Box::new({
+            let (rules, env, options) = (rules.clone(), env.clone(), options.clone());
+            move |id: &str| {
+                clean::measure_rule(&rules, &env, &options, id, SystemTime::now())
+                    .map_err(|e| e.to_string())
+            }
+        }));
+
+        select(&mut r, "logs");
+        press(&mut r, KeyCode::Char(' '));
+        press(&mut r, KeyCode::Enter);
+        assert!(r.waiting);
+        let started = Instant::now();
+        while r.busy() {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "never measured"
+            );
+            measurer.serve(&mut r);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(r.confirming);
+        let choice = press(&mut r, KeyCode::Enter).unwrap().unwrap();
+        let paths: Vec<&PathBuf> = choice.targets.iter().map(|t| &t.path).collect();
+        assert!(paths.contains(&&old) && !paths.contains(&&new), "{paths:?}");
+        assert!(old.exists() && new.exists());
+    }
+
     /// Prints the review screen so layout changes can be eyeballed:
     /// `cargo test -p deskit preview -- --ignored --nocapture`
     #[test]
@@ -1031,6 +1606,21 @@ mod tests {
         println!("{}", render_to_string(96, 12, |frame| draw(frame, &mut r)));
         press(&mut r, KeyCode::Enter);
         println!("{}", render_to_string(96, 16, |frame| draw(frame, &mut r)));
+    }
+
+    /// `cargo test -p deskit preview -- --ignored --nocapture`
+    #[test]
+    #[ignore = "prints a preview, asserts nothing"]
+    fn preview_clean_measured_on_asking() {
+        let mut r = lazy_review();
+        select(&mut r, "uv");
+        press(&mut r, KeyCode::Char(' '));
+        select(&mut r, "trash");
+        press(&mut r, KeyCode::Right);
+        r.next_to_measure();
+        println!("{}", render_to_string(100, 10, |frame| draw(frame, &mut r)));
+        press(&mut r, KeyCode::Enter);
+        println!("{}", render_to_string(100, 10, |frame| draw(frame, &mut r)));
     }
 
     fn purge_review() -> Review {

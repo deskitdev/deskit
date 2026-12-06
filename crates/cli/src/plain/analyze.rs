@@ -1,6 +1,7 @@
 //! The one-shot `dkit analyze` report.
 
 use std::fmt::Write;
+use std::time::Duration;
 
 use deskit_core::analyze::{Command, Covered, Report};
 use deskit_core::format;
@@ -41,8 +42,21 @@ pub fn hint(covered: &Covered) -> String {
     }
 }
 
-/// `limit` caps how many entries are listed; the totals always cover everything.
-pub fn render(r: &Report, limit: usize, style: Style) -> String {
+/// Says that the report is a saved one, how old it is, and how to have a
+/// new one.
+fn from_saved(age: Duration) -> String {
+    let minutes = age.as_secs() / 60;
+    let when = if minutes == 0 {
+        "under a minute".to_string()
+    } else {
+        plural(minutes, "minute", "minutes")
+    };
+    format!("From a scan {when} ago. `--fresh` scans again.")
+}
+
+/// `limit` caps how many entries are listed; the totals always cover
+/// everything. `saved` is how old the scan is, when the report is a saved one.
+pub fn render(r: &Report, limit: usize, saved: Option<Duration>, style: Style) -> String {
     let mut out = String::new();
     let o = &mut out;
 
@@ -59,11 +73,17 @@ pub fn render(r: &Report, limit: usize, style: Style) -> String {
         .saturating_sub(4 + columns(&total) + columns(&counts));
     let _ = writeln!(
         o,
-        "\n  {}  {}{}\n",
+        "\n  {}  {}{}",
         style.title(&squeeze_start(&r.root.display().to_string(), room)),
         style.bold(&total),
         style.dim(&counts)
     );
+    if let Some(age) = saved {
+        for line in wrap(&from_saved(age), style.width.saturating_sub(4)) {
+            let _ = writeln!(o, "  {}", style.dim(&line));
+        }
+    }
+    let _ = writeln!(o);
 
     let (mut clean, mut purge, mut off) = (false, false, false);
     for e in r.entries.iter().take(limit) {
@@ -177,7 +197,7 @@ mod tests {
         }
         let report = scan(dir.path(), &Options { top_files: 2 }).unwrap();
 
-        let text = render(&report, 2, Style::plain());
+        let text = render(&report, 2, None, Style::plain());
         let position = |needle: &str| {
             text.find(needle)
                 .unwrap_or_else(|| panic!("{needle}\n{text}"))
@@ -189,7 +209,7 @@ mod tests {
         assert!(text.contains("Largest files") && text.contains("big/f.bin"));
         assert!(!text.contains('\x1b'));
 
-        assert!(render(&report, 10, Style::plain()).contains("small/"));
+        assert!(render(&report, 10, None, Style::plain()).contains("small/"));
 
         // A file deep in the tree is shortened to fit, keeping its name.
         let deep = dir.path().join("a".repeat(40)).join("b".repeat(40));
@@ -197,7 +217,7 @@ mod tests {
         fs::write(deep.join("huge.bin"), vec![1u8; 900_000]).unwrap();
         let report = scan(dir.path(), &Options { top_files: 2 }).unwrap();
         let style = Style::plain();
-        let text = render(&report, 10, style);
+        let text = render(&report, 10, None, style);
         assert!(text.contains("…") && text.contains("huge.bin"), "{text}");
         assert!(text.lines().all(|l| columns(l) <= style.width), "{text}");
     }
@@ -220,7 +240,7 @@ mod tests {
             fs::write(dir.path().join(name).join("f.bin"), vec![1u8; 5_000]).unwrap();
         }
         let mut report = scan(dir.path(), &Options { top_files: 0 }).unwrap();
-        let plain = render(&report, 10, Style::plain());
+        let plain = render(&report, 10, None, Style::plain());
         assert!(
             !plain.contains("Marked") && !plain.contains("clean"),
             "{plain}"
@@ -235,7 +255,7 @@ mod tests {
             "node_modules",
             covered(Command::Purge, "node-modules", true),
         );
-        let text = render(&report, 10, Style::plain());
+        let text = render(&report, 10, None, Style::plain());
         assert!(
             text.contains("node_modules/  purge: node-modules\n"),
             "{text}"
@@ -258,7 +278,7 @@ mod tests {
             &long,
             covered(Command::Clean, "model-downloads", false),
         );
-        let text = render(&report, 10, Style::plain());
+        let text = render(&report, 10, None, Style::plain());
         assert!(text.contains("cache/  clean: app-caches\n"), "{text}");
         assert!(text.contains("…") && text.contains("  clean: model-downloads, off\n"));
         let said = flat(&text);
@@ -268,7 +288,7 @@ mod tests {
         assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
 
         // A mark on an entry the limit leaves out brings no explanation.
-        let cut = render(&report, 0, Style::plain());
+        let cut = render(&report, 0, None, Style::plain());
         assert!(!cut.contains("Marked"), "{cut}");
     }
 
@@ -294,9 +314,34 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_report_says_how_old_it_is_under_the_heading() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("big")).unwrap();
+        fs::write(dir.path().join("big/f.bin"), vec![1u8; 4_000]).unwrap();
+        let report = scan(dir.path(), &Options::default()).unwrap();
+
+        let fresh = render(&report, 10, None, Style::plain());
+        assert!(!fresh.contains("From a scan"), "{fresh}");
+
+        let style = Style::plain();
+        let text = render(&report, 10, Some(Duration::from_secs(200)), style);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[2], "  From a scan 3 minutes ago. `--fresh` scans again.",
+            "{text}"
+        );
+        assert_eq!(lines[3], "");
+        assert!(text.lines().all(|l| columns(l) <= style.width), "{text}");
+        let soon = render(&report, 10, Some(Duration::from_secs(20)), style);
+        assert!(soon.contains("From a scan under a minute ago."), "{soon}");
+        let one = render(&report, 10, Some(Duration::from_secs(61)), style);
+        assert!(one.contains("From a scan 1 minute ago."), "{one}");
+    }
+
+    #[test]
     fn empty_folder() {
         let dir = tempfile::tempdir().unwrap();
         let report = scan(dir.path(), &Options::default()).unwrap();
-        assert!(render(&report, 10, Style::plain()).contains("This folder is empty."));
+        assert!(render(&report, 10, None, Style::plain()).contains("This folder is empty."));
     }
 }
