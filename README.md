@@ -1,6 +1,6 @@
 <div align="center">
   <h1><img src="assets/logo.svg" width="96" height="96" alt="Deskit logo"><br>Deskit</h1>
-  <p>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI, and a desktop app for macOS.</p>
+  <p>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI and a desktop app for macOS.</p>
   <p><a href="https://deskit.dev">Website</a> · <a href="https://deskit.dev/docs">Docs</a> · <a href="https://deskit.dev/app">Desktop app</a></p>
   <p>
     <a href="https://github.com/deskitdev/deskit/releases/latest"><img src="https://img.shields.io/github/v/release/deskitdev/deskit?style=flat-square" alt="Latest release"></a>
@@ -10,15 +10,18 @@
 </div>
 
 ```
-  Clean preview                                         nothing has been removed
+$ dkit analyze --plain --limit 5 --top-files 0 /System/Library     # 3.3 s on a MacBook Pro (M4 Pro)
 
-  57.7 MB can be freed · 3 items · scanned in 0.0s
-  ████████████████████████████████████████████████████████████████████▓▓▓▓
-  █ App caches 54.5 MB   ▓ App logs 3.1 MB
+  /System/Library  22.8 GB · 299,393 files · 162,924 folders
 
-  App caches · rebuilds itself                                 54.5 MB · 2 items
-    41.9 MB  ██████████████  ~/Library/Caches/com.example.browser/
-    12.6 MB  ████▎░░░░░░░░░  ~/Library/Caches/com.example.editor/
+    12.0 GB  ████████▍░░░░░░░   52.4%  AssetsV2/
+     3.8 GB  ██▋░░░░░░░░░░░░░   16.8%  PrivateFrameworks/
+     931 MB  ▋░░░░░░░░░░░░░░░    4.1%  CoreServices/
+     849 MB  ▋░░░░░░░░░░░░░░░    3.7%  LinguisticData/
+     830 MB  ▋░░░░░░░░░░░░░░░    3.6%  Templates/
+             + 155 more · 4.4 GB
+
+  66 items could not be read (permission denied).
 ```
 
 ## Features
@@ -32,7 +35,7 @@
 - **Doctor**: a short report of things worth knowing, such as a nearly full disk or a startup item whose program is gone. It only reports.
 - **Undo**: anything that costs time or bandwidth to get back is held for 7 days, not deleted.
 - **AI assistants**: a built-in MCP server and plugins for Claude Code, Codex and Gemini CLI. Ask in your own words; anything you could miss stays held.
-- **Fast and light**: on a MacBook Pro (M4 Pro), `dkit analyze` sizes 2.1 million files (292 GB) in 13 seconds using 19 MB of memory, and a clean preview of the whole home folder takes 8 seconds. [How it was measured](docs/performance.md).
+- **Fast and light**: on a MacBook Pro (M4 Pro), `dkit analyze` sizes 2.2 million files (299 GB) in 10 seconds using 22 MB of memory, and a clean preview of the whole home folder takes 4 seconds. [How it was measured](docs/performance.md).
 - **Private**: `dkit` has no account and no telemetry. Everything runs on your machine, and the network is only used when you run `dkit update`.
 
 > **Where it has been run.** Every feature has been run on macOS. On Linux, every command has been run in an Ubuntu 24.04 container and the basics in Fedora 42 and Alpine 3.22 containers, all on an Apple silicon Mac (arm64) against a test home folder; not yet on x86-64, on a machine with its own sensors, or in a desktop session. The Windows code and rules pass the tests but have not been run on a real machine.
@@ -94,6 +97,20 @@ dkit remove                    # remove Deskit itself; shows the list first
 In a terminal these open an interactive view. Piped, or with `--plain` or `--json`, they print once and exit. `dkit status --json --watch` keeps printing, one line per sample. Add `--debug` to any command for a log to attach to a bug report. Each command has its own page in the [docs](https://deskit.dev/docs), also kept in this repository under [`docs/`](docs/README.md).
 
 ## Safety
+
+`--dry-run` shows what would go, grouped by what it costs to get back, and changes nothing:
+
+```
+  Clean preview                                         nothing has been removed
+
+  57.7 MB can be freed · 3 items · scanned in 0.0s
+  ████████████████████████████████████████████████████████████████████▓▓▓▓
+  █ App caches 54.5 MB   ▓ App logs 3.1 MB
+
+  App caches · rebuilds itself                                 54.5 MB · 2 items
+    41.9 MB  ██████████████  ~/Library/Caches/com.example.browser/
+    12.6 MB  ████▎░░░░░░░░░  ~/Library/Caches/com.example.editor/
+```
 
 What happens to an item depends on what losing it costs you:
 
