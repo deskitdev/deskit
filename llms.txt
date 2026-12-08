@@ -59,6 +59,7 @@ Updating and removing Deskit are the person's to do: `dkit update` and `dkit rem
 
 ## Optional
 
+- [Performance](docs/performance.md): measured time and memory of each read-only command on one Mac, and how to measure them
 - [Plan](docs/plan.md): what is done and what comes next
 - [Working on the code](AGENTS.md): build commands, safety rules and conventions for contributors
 - [Cleanup rules](crates/core/rules/): the rule files themselves, one per operating system

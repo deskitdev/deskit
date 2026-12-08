@@ -53,11 +53,12 @@ Sizes are counted the way your system counts them, so they match its file manage
 
 - [AI assistants (MCP)](mcp.md): let an assistant look, preview, clean and undo for you
 - [Scripts and AI agents](automation.md): JSON output, exit codes, what needs a go-ahead, and the agent skill
+- [Performance](performance.md): how long `dkit` takes and how much memory it uses, and how to measure it on your machine
 - [Plan](plan.md): what is done, what comes next
 
 ## Status of this project
 
-Early. Every feature here has been run on macOS.
+Every feature here has been run on macOS.
 
 On Linux, every command has been run in an Ubuntu 24.04 container, and `status`, `doctor`, `clean`, `purge`, `installers`, `undo` and `release` in Fedora 42 and Alpine 3.22 containers, all on an Apple silicon Mac (arm64, kernel 6.18), against a test home folder holding caches that real tools made there. Not yet run: x86-64, a machine with its own battery, temperature sensors, fans, GPU or disks (a container has none of these, so those readings were only ever absent), and a desktop session with real desktop apps. Uninstall is macOS only.
 

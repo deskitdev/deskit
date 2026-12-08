@@ -3,6 +3,7 @@
   <p>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI, and a desktop app for macOS.</p>
   <p><a href="https://deskit.dev">Website</a> · <a href="https://deskit.dev/docs">Docs</a> · <a href="https://deskit.dev/app">Desktop app</a></p>
   <p>
+    <a href="https://github.com/deskitdev/deskit/releases/latest"><img src="https://img.shields.io/github/v/release/deskitdev/deskit?style=flat-square" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
     <img src="https://img.shields.io/badge/built%20with-Rust-orange?style=flat-square" alt="Built with Rust">
   </p>
@@ -31,9 +32,10 @@
 - **Doctor**: a short report of things worth knowing, such as a nearly full disk or a startup item whose program is gone. It only reports.
 - **Undo**: anything that costs time or bandwidth to get back is held for 7 days, not deleted.
 - **AI assistants**: a built-in MCP server and plugins for Claude Code, Codex and Gemini CLI. Ask in your own words; anything you could miss stays held.
+- **Fast and light**: on a MacBook Pro (M4 Pro), `dkit analyze` sizes 2.1 million files (292 GB) in 13 seconds using 19 MB of memory, and a clean preview of the whole home folder takes 8 seconds. [How it was measured](docs/performance.md).
 - **Private**: `dkit` has no account and no telemetry. Everything runs on your machine, and the network is only used when you run `dkit update`.
 
-> Early version. Every feature has been run on macOS. On Linux, every command has been run in an Ubuntu 24.04 container and the basics in Fedora 42 and Alpine 3.22 containers, all on an Apple silicon Mac (arm64) against a test home folder; not yet on x86-64, on a machine with its own sensors, or in a desktop session. The Windows code and rules pass the tests but have not been run on a real machine.
+> **Where it has been run.** Every feature has been run on macOS. On Linux, every command has been run in an Ubuntu 24.04 container and the basics in Fedora 42 and Alpine 3.22 containers, all on an Apple silicon Mac (arm64) against a test home folder; not yet on x86-64, on a machine with its own sensors, or in a desktop session. The Windows code and rules pass the tests but have not been run on a real machine.
 
 ## Desktop app
 
