@@ -392,6 +392,12 @@ fn measure_found(paths: &[PathBuf], on_step: &mut dyn FnMut(Step<'_>)) -> Vec<Me
     log::debug!("purge: measuring {} folders together", paths.len());
     let files = AtomicU64::new(0);
     let read = &files;
+    // Said before the walk starts, so the first step is always "none read
+    // yet", however quickly the walk gets going.
+    on_step(Step::Measuring {
+        folders: paths.len(),
+        files: 0,
+    });
     std::thread::scope(|scope| {
         let (done, finished) = mpsc::channel();
         // `done` moves in, so a walk that panics drops it and the loop below
@@ -401,15 +407,15 @@ fn measure_found(paths: &[PathBuf], on_step: &mut dyn FnMut(Step<'_>)) -> Vec<Me
             let _ = done.send(measure_many_counted(paths, read));
         });
         loop {
-            on_step(Step::Measuring {
-                folders: paths.len(),
-                files: files.load(Ordering::Relaxed),
-            });
             match finished.recv_timeout(MEASURING_TICK) {
                 Ok(measured) => return measured,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            on_step(Step::Measuring {
+                folders: paths.len(),
+                files: files.load(Ordering::Relaxed),
+            });
         }
         // Nothing was sent, so the walk panicked: that panic is the answer.
         match walk.join() {
