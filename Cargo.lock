@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "deskit"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "deskit-bulk"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
  "tempfile",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "deskit-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "deskit-bulk",
  "log",

@@ -1,6 +1,6 @@
 {
   "name": "deskit",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "See what is using the disk, preview a cleanup, carry it out once you agree, and undo it. Needs the dkit command installed.",
   "mcpServers": {
     "deskit": {
