@@ -7,12 +7,21 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 /// Long enough for a tool on a busy machine, short enough that a stuck one
 /// does not leave the person looking at nothing.
 pub(crate) const LIMIT: Duration = Duration::from_secs(5);
+
+/// Held while a program is started, and only then. On macOS the standard
+/// library makes a child's pipes with `pipe()` and marks them close-on-exec
+/// a moment later, so a second child started by another thread in between
+/// inherits the write end of the first child's pipe, and the first one's
+/// reader then waits until that unrelated child ends (seen: `ioreg`'s output
+/// held up a second by `iostat`, started beside it). One start at a time
+/// leaves no such moment. Waiting and reading are not held up by it.
+static STARTING: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ran {
@@ -65,9 +74,13 @@ fn run_quietly<S: AsRef<OsStr>>(
     if let Some(dir) = dir {
         command.current_dir(dir);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|_| format!("{name} could not be started"))?;
+    let spawned = {
+        // A thread that panicked while starting a program left nothing
+        // half done that matters here, so a poisoned lock still starts.
+        let _one_at_a_time = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        command.spawn()
+    };
+    let mut child = spawned.map_err(|_| format!("{name} could not be started"))?;
 
     // Both streams are drained as they fill: a child that prints more than
     // a pipe holds would otherwise wait for a reader that is waiting for it.
@@ -164,5 +177,60 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, "sh did not answer in time");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Slow programs started one by one while quick ones are being started
+    /// on other threads, and every quick one read in full while every slow
+    /// one is still running. Had a quick one's pipe been inherited by a slow
+    /// one, its reader would have waited for the slow one to end. Checked by
+    /// order, not by how long anything took: the quick ones are done long
+    /// before the first slow one ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_quick_program_is_not_held_up_by_a_slow_one_started_beside_it() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        const SLOW: usize = 24;
+        const QUICK: usize = 8;
+        const RUNS: usize = 25;
+        let begun = AtomicUsize::new(0);
+        let slow_ended = AtomicBool::new(false);
+        let late = AtomicUsize::new(0);
+        let failures = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for slow in 0..SLOW {
+                let (begun, slow_ended, failures) = (&begun, &slow_ended, &failures);
+                scope.spawn(move || {
+                    // Spread over the quick ones' starts, so each slow one
+                    // starts while quick ones are starting too.
+                    while begun.load(Ordering::SeqCst) < slow * QUICK * RUNS / (2 * SLOW) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    // Far longer than the quick ones take together, even
+                    // on a slow machine, and with a limit of its own.
+                    let ran = run("/bin/sh", &["-c", "exec sleep 8"], None, 4 * LIMIT);
+                    slow_ended.store(true, Ordering::SeqCst);
+                    if !ran.is_ok_and(|ran| ran.success) {
+                        failures.lock().unwrap().push("a slow one did not run");
+                    }
+                });
+            }
+            for _ in 0..QUICK {
+                scope.spawn(|| {
+                    for _ in 0..RUNS {
+                        begun.fetch_add(1, Ordering::SeqCst);
+                        let ran = run("/bin/sh", &["-c", "echo ok"], None, LIMIT);
+                        if slow_ended.load(Ordering::SeqCst) {
+                            late.fetch_add(1, Ordering::SeqCst);
+                        }
+                        if !ran.is_ok_and(|ran| ran.stdout == "ok\n") {
+                            failures.lock().unwrap().push("a quick one did not answer");
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(failures.into_inner().unwrap(), Vec::<&str>::new());
+        assert_eq!(late.load(Ordering::SeqCst), 0);
     }
 }

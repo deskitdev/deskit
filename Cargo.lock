@@ -422,9 +422,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskit-bulk"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "deskit-core"
 version = "0.1.0"
 dependencies = [
+ "deskit-bulk",
  "log",
  "serde",
  "serde_json",

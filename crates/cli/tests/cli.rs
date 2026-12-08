@@ -2762,6 +2762,104 @@ fn uninstall_takes_several_apps_in_one_run_or_none_of_them() {
     assert!(home.exists("Library/Preferences/org.sample.notes.plist"));
 }
 
+/// A repeat `dkit analyze` within a day of a full count reads again only the
+/// folders that may have changed, and says so in its JSON, its text and to
+/// an assistant; `--fresh` counts everything. The folders here were all made
+/// moments ago, so none is settled and every one is read again: which ones
+/// are taken from the saved tree is for the core's tests, which can set the
+/// clock. Only on Unix: elsewhere a repeat is a full count.
+#[test]
+fn a_repeat_analyze_says_when_it_is_a_quick_rescan() {
+    use serde_json::json;
+
+    let home = Home::new();
+    // A tree is kept only for a folder of 2,000 folders or more.
+    for i in 0..2_000 {
+        fs::create_dir_all(home.path.join(format!("big/{:02}/{i}", i % 40))).unwrap();
+    }
+    home.file("big/00/0/data.bin", 50_000);
+    let full = home.json(&["analyze", "big", "--json"]);
+    assert_eq!(full["from_saved"], false);
+    assert!(full.get("rescan").is_none(), "{full:#}");
+
+    // A change at the top, so the saved result is not the answer.
+    home.file("big/one.bin", 1_000);
+    let quick = home.json(&["analyze", "big", "--json"]);
+    assert_eq!(quick["from_saved"], false);
+    if !cfg!(unix) {
+        assert!(quick.get("rescan").is_none(), "{quick:#}");
+        return;
+    }
+    let rescan = &quick["rescan"];
+    assert_eq!(rescan["full_scan_unix"], full["scanned_unix"], "{quick:#}");
+    let number = |key: &str| rescan[key].as_u64().unwrap();
+    // The folder asked about is always read, and counted among those read.
+    assert!(number("folders_read") >= 1, "{rescan}");
+    assert_eq!(
+        number("folders_reused") + number("folders_read"),
+        quick["dir_count"].as_u64().unwrap() + 1,
+        "{quick:#}"
+    );
+
+    // Asked again at once: that report, saved, and still saying how it was
+    // made.
+    let saved = home.json(&["analyze", "big", "--json"]);
+    assert_eq!(saved["from_saved"], true);
+    assert_eq!(saved["rescan"], quick["rescan"]);
+    let text = home.ok(&["analyze", "big"]);
+    let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        said.contains("From a scan under a minute ago that read ")
+            && said.contains("folders again; the rest is from the full count under a minute ago.")
+            && said.contains("A file that only grew or shrank in place may be missed.")
+            && said.contains("`--fresh` counts everything."),
+        "{text}"
+    );
+
+    // Another change: another quick rescan, which builds on the same full
+    // count rather than on the quick one.
+    home.file("big/two.bin", 1_000);
+    let text = home.ok(&["analyze", "big"]);
+    let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[2].starts_with("  Read "), "{text}");
+    assert!(
+        said.contains("folders again; the rest is from the full count under a minute ago."),
+        "{text}"
+    );
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "too wide: {line}");
+    }
+
+    let replies = home.mcp(&[json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "analyze", "arguments": { "path": "~/big" } },
+    })]);
+    let answer = &replies[0]["result"]["structuredContent"];
+    assert_eq!(answer["rescan"]["full_scan_unix"], full["scanned_unix"]);
+    let note = answer["rescan_note"].as_str().unwrap();
+    assert!(
+        note.contains("grew or shrank in place") && note.contains("fresh: true"),
+        "{note}"
+    );
+
+    // --fresh counts everything, and finds what the quick rescan found.
+    let fresh = home.json(&["analyze", "big", "--json", "--fresh"]);
+    assert_eq!(fresh["from_saved"], false);
+    assert!(fresh.get("rescan").is_none(), "{fresh:#}");
+    for key in ["total_bytes", "file_count", "dir_count"] {
+        assert_eq!(fresh[key], answer[key], "{key}");
+    }
+    assert!(
+        home.mcp(&[json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "analyze", "arguments": { "path": "~/big" } },
+        })])[0]["result"]["structuredContent"]
+            .get("rescan_note")
+            .is_none()
+    );
+}
+
 #[test]
 fn analyze_marks_what_purge_covers_for_people_scripts_and_assistants() {
     use serde_json::json;

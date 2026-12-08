@@ -112,7 +112,7 @@ Inside Deskit's data folder, in `runs/<run id>/`:
 
 Do not move or edit what is in there by hand; `dkit undo` relies on it.
 
-The same folder holds your [keep list](keep.md) (`keep.txt`), your [saved purge folders](purge.md#saved-folders) (`purge-folders.txt`) and, after a full-screen view run with `--debug`, `debug.log`. Deskit keeps nothing anywhere else. [`dkit remove`](remove.md) deletes all of it.
+The same folder holds your [keep list](keep.md) (`keep.txt`), your [saved purge folders](purge.md#saved-folders) (`purge-folders.txt`), what `dkit analyze` keeps so that [asking again](analyze.md#asking-again) is quicker (`analyze.json`, `analyze-tree-1.bin` and `analyze-tree-2.bin`) and, after a full-screen view run with `--debug`, `debug.log`. Deskit keeps nothing anywhere else. [`dkit remove`](remove.md) deletes all of it.
 
 ## Known limits
 

@@ -82,7 +82,7 @@ Deskit does none of this by itself, and an assistant cannot do it for you: see [
 
 | Tool | What it does | Changes files |
 |---|---|---|
-| `status` | CPU with load average, time split and kinds of core, memory, GPUs, disks and their activity, network, battery, temperatures, fans, busiest processes | No |
+| `status` | CPU with load average, time split (not on macOS) and kinds of core, memory, GPUs, disks and their activity, network, battery, temperatures, fans, busiest processes | No |
 | `doctor` | A few checks worth knowing about; reports only, fixes nothing | No |
 | `analyze` | What is using space in a folder, and which entries clean or purge covers | No |
 | `rules` | What Deskit can remove, and what each costs | No |
@@ -134,8 +134,9 @@ Everything an assistant does appears in `dkit history`, the same as what you do 
 - On macOS, the first time an assistant's program reads Downloads or Desktop for `installers_preview`, the system may ask you whether to allow it.
 - `uninstall_preview` takes one app. To remove several, the assistant previews and removes each in turn, which makes one run per app; `dkit uninstall <app> <app>` in a terminal makes one run for all of them.
 - An entry that `analyze` marks with `covered_by` is one a cleanup rule or a purge kind covers. That is where to look next, not a list of what would go: the assistant follows it with `clean_preview` or `purge_preview` and goes by that.
-- `analyze` may answer from a [saved result](commands/analyze.md#a-saved-result) up to 10 minutes old, as `dkit analyze` does: `from_saved` and `scanned_unix` say so, and `fresh: true` counts again.
+- `analyze` may answer from a [saved result](commands/analyze.md#a-saved-result) up to 10 minutes old, as `dkit analyze` does: `from_saved` and `scanned_unix` say so. Within 24 hours of a folder's last full count it may be a [quick rescan](commands/analyze.md#a-quick-rescan), which reads again only the folders that changed: `rescan` is then set, `rescan_note` says what was read and that a file that only grew or shrank in place may be missed, and the assistant passes that on when exact sizes matter. `fresh: true` counts everything.
 - In `status`, a reading the system does not give (`battery`, `disk_io`, a disk's `io`, `cpu.load_average`, `cpu.time`) is `null`, and `temperatures`, `gpus`, `fans` and `cpu.kinds` are empty. That means "not reported", not zero.
+- `status` is one reading, so on macOS its `cpu.time` (how the processor's time divides between programs, the system and idling) is always `null`: measuring it takes a second, which a single reading does not wait for. `dkit status` in a terminal, or `dkit status --json --watch`, shows it.
 
 ## Assistants without MCP
 

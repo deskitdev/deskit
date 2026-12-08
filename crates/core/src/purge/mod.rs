@@ -20,7 +20,9 @@ mod saved;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
@@ -30,7 +32,7 @@ pub(crate) use self::location::location;
 pub use self::saved::{SavedFolders, Unusable};
 use crate::cloud::{self, Cloud};
 use crate::env::{Env, below, real_path};
-use crate::fsutil::measure;
+use crate::fsutil::{Measured, measure_many_counted};
 use crate::held::{Hold, Outcome, Recovery, Store, Target, execute_checked, unmoved};
 use crate::{Error, Result};
 
@@ -149,13 +151,50 @@ pub fn plan(roots: &[PathBuf], env: &Env, options: &Options, now: SystemTime) ->
 }
 
 /// Like [`plan`], calling `on_dir` with each folder as it is searched so a UI
-/// can say where the scan is.
+/// can say where the scan is. It is not called while what was found is
+/// measured; [`plan_with_steps`] says that too.
 pub fn plan_with_progress(
     roots: &[PathBuf],
     env: &Env,
     options: &Options,
     now: SystemTime,
     on_dir: &mut dyn FnMut(&Path),
+) -> Result<Plan> {
+    plan_with_steps(roots, env, options, now, &mut |step| {
+        if let Step::Searching(dir) = step {
+            on_dir(dir);
+        }
+    })
+}
+
+/// Where a purge's plan is, for a UI to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step<'a> {
+    /// A folder is being searched for build folders.
+    Searching(&'a Path),
+    /// The search is over, and the build folders it found are being
+    /// measured together. Said when measuring starts and then about every
+    /// tenth of a second until it ends.
+    Measuring {
+        /// How many build folders are measured.
+        folders: usize,
+        /// Files read in them so far.
+        files: u64,
+    },
+}
+
+/// How often [`Step::Measuring`] is said while folders are measured.
+const MEASURING_TICK: Duration = Duration::from_millis(100);
+
+/// Like [`plan`], calling `on_step` as the search goes from folder to folder
+/// and then while what it found is measured, so a UI can always say what is
+/// happening.
+pub fn plan_with_steps(
+    roots: &[PathBuf],
+    env: &Env,
+    options: &Options,
+    now: SystemTime,
+    on_step: &mut dyn FnMut(Step<'_>),
 ) -> Result<Plan> {
     let mut real_roots = Vec::new();
     for path in roots {
@@ -183,11 +222,14 @@ pub fn plan_with_progress(
     // One starting folder may sit inside another.
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let cloud = Cloud::detect(env);
+    // Build folders that passed every check a measurement plays no part in,
+    // in the order the search met them.
+    let mut accepted: Vec<Accepted> = Vec::new();
 
     for root in &real_roots {
         let mut pending = vec![(root.clone(), 0usize)];
         while let Some((dir, depth)) = pending.pop() {
-            on_dir(&dir);
+            on_step(Step::Searching(&dir));
             let entries = match fs::read_dir(&dir) {
                 Ok(entries) => entries,
                 Err(e) => {
@@ -230,8 +272,10 @@ pub fn plan_with_progress(
                             path.display(),
                             kind.id
                         );
-                    } else if seen.insert(path.clone()) {
-                        consider(&mut plan, kind, path, env, options, now);
+                    } else if seen.insert(path.clone())
+                        && let Some(found) = accept(&mut plan, kind, path, env)
+                    {
+                        accepted.push(found);
                     }
                     continue;
                 }
@@ -242,6 +286,14 @@ pub fn plan_with_progress(
                 pending.push((path, depth + 1));
             }
         }
+    }
+
+    // Measured together, on one set of threads, only once the search is
+    // over: one walk per folder would start its threads again for each.
+    let paths: Vec<PathBuf> = accepted.iter().map(|found| found.path.clone()).collect();
+    let measured = measure_found(&paths, on_step);
+    for (found, measured) in accepted.into_iter().zip(measured) {
+        decide(&mut plan, found, &measured, options, now);
     }
 
     plan.found
@@ -292,15 +344,17 @@ pub(crate) fn root(env: &Env, path: &Path) -> Result<PathBuf> {
     Ok(real)
 }
 
-/// Adds a recognised folder to the plan, as found or as skipped.
-fn consider(
-    plan: &mut Plan,
+/// A recognised build folder that may be listed, still to be measured.
+struct Accepted {
     kind: &'static Kind,
     path: PathBuf,
-    env: &Env,
-    options: &Options,
-    now: SystemTime,
-) {
+    project: PathBuf,
+}
+
+/// Skips a recognised folder that may not be listed, before anything in it
+/// is read: one where a build folder may not be, or on the keep list.
+/// Otherwise hands it on to be measured.
+fn accept(plan: &mut Plan, kind: &'static Kind, path: PathBuf, env: &Env) -> Option<Accepted> {
     let refused = location(env, &path).err().or_else(|| env.kept(&path));
     if let Some(reason) = refused {
         log::debug!("purge: {} skipped: {reason}", path.display());
@@ -309,12 +363,76 @@ fn consider(
             reason: reason.to_string(),
             synced_by: None,
         });
-        return;
+        return None;
     }
-    let Some(project) = path.parent().map(Path::to_path_buf) else {
-        return;
-    };
-    let measured = measure(&path);
+    let project = path.parent()?.to_path_buf();
+    Some(Accepted {
+        kind,
+        path,
+        project,
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Every folder handed over to be measured on this thread, so a test
+    /// can show that a refused one never is.
+    static MEASURED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Measures `paths` in one walk, saying [`Step::Measuring`] on the calling
+/// thread while the walk runs on others: `on_step` belongs to the caller and
+/// is not sent to another thread.
+fn measure_found(paths: &[PathBuf], on_step: &mut dyn FnMut(Step<'_>)) -> Vec<Measured> {
+    #[cfg(test)]
+    MEASURED.with_borrow_mut(|measured| measured.extend_from_slice(paths));
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    log::debug!("purge: measuring {} folders together", paths.len());
+    let files = AtomicU64::new(0);
+    let read = &files;
+    std::thread::scope(|scope| {
+        let (done, finished) = mpsc::channel();
+        // `done` moves in, so a walk that panics drops it and the loop below
+        // hears so at once.
+        let walk = scope.spawn(move || {
+            // The caller may have stopped waiting only by panicking itself.
+            let _ = done.send(measure_many_counted(paths, read));
+        });
+        loop {
+            on_step(Step::Measuring {
+                folders: paths.len(),
+                files: files.load(Ordering::Relaxed),
+            });
+            match finished.recv_timeout(MEASURING_TICK) {
+                Ok(measured) => return measured,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        // Nothing was sent, so the walk panicked: that panic is the answer.
+        match walk.join() {
+            Ok(()) => unreachable!("a walk that ended sends what it measured"),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+/// Adds a measured build folder to the plan, selected when its project has
+/// been idle long enough.
+fn decide(
+    plan: &mut Plan,
+    found: Accepted,
+    measured: &Measured,
+    options: &Options,
+    now: SystemTime,
+) {
+    let Accepted {
+        kind,
+        path,
+        project,
+    } = found;
     let idle_days = last_active(&project, measured.newest)
         // A build that is running writes files newer than `now`, which was
         // read before the scan. That is activity, not an unknown.
@@ -401,6 +519,10 @@ pub fn execute(
         env.kept(path).map_or(Ok(()), |reason| Err(reason.into()))
     })
 }
+
+#[cfg(test)]
+#[path = "measure_tests.rs"]
+mod measure_tests;
 
 #[cfg(test)]
 mod tests {

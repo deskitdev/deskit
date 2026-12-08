@@ -29,7 +29,7 @@ use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 use ratatui::{DefaultTerminal, Frame};
 
 use super::{ACCENT, DIM, dim, hints, is_ctrl_c, panel};
-use crate::plain::{age_text, dir_mark, idle_text, squeeze, tilde};
+use crate::plain::{age_text, dir_mark, idle_text, plural, squeeze, tilde};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -652,8 +652,11 @@ pub fn run(
     let job = move |say: &dyn Fn(&str)| {
         let home = env.home().to_path_buf();
         let now = SystemTime::now();
-        let plan = clean::plan_with_progress(&rules, &env, &options, now, &mut |rule| {
-            say(&rule.name);
+        let plan = clean::plan_with_steps(&rules, &env, &options, now, &mut |step| match step {
+            clean::Step::Rule(rule) => say(&rule.name),
+            clean::Step::Measuring { items } => {
+                say(&format!("{} found", plural(items as u64, "item", "items")));
+            }
         })?;
         Ok(Review::new(plan, home, disk))
     };
@@ -680,9 +683,15 @@ pub fn run_purge(
         move |say| {
             let home = env.home().to_path_buf();
             let now = SystemTime::now();
-            let plan = purge::plan_with_progress(&roots, &env, &options, now, &mut |dir| {
-                say(&squeeze(&tilde(dir, &home), 60));
-            })?;
+            let plan =
+                purge::plan_with_steps(&roots, &env, &options, now, &mut |step| match step {
+                    purge::Step::Searching(dir) => say(&squeeze(&tilde(dir, &home), 60)),
+                    purge::Step::Measuring { folders, files } => say(&format!(
+                        "{}: {} read",
+                        plural(folders as u64, "build folder", "build folders"),
+                        plural(files, "file", "files")
+                    )),
+                })?;
             Ok(Review::for_purge(&plan, home, disk))
         },
         None,

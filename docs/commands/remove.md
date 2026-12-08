@@ -20,6 +20,7 @@ Everything is in [Deskit's data folder](undo.md#where-things-are-held), plus the
 | Saved purge folders | `purge-folders.txt` |
 | Debug log | `debug.log`, if you ever ran a full-screen view with `--debug` |
 | Saved analyze results | `analyze.json`: the last few [one-off reports](analyze.md#a-saved-result) |
+| Saved folder trees | `analyze-tree-1.bin` and `analyze-tree-2.bin`: what a [quick rescan](analyze.md#a-quick-rescan) starts from |
 | Finder's folder file | `.DS_Store`, which macOS writes into a folder you opened. Only a plain file by that name |
 | The data folder itself | only if it is empty afterwards |
 | The `dkit` program | the file that is running, when it stands on its own |

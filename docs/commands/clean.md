@@ -68,7 +68,7 @@ The rules are plain text files you can read: [`crates/core/rules/`](../../crates
 
 ### Rules that are not included
 
-The preview ends its list with **Not included**: the rules that are off by default and whose folders hold something, each with what removing it costs. Their sizes are not measured. A large package cache can hold millions of files, and measuring the ones nobody asked for was most of a preview's time: on one developer's Mac the preview took 95 to 120 seconds, nearly all of it on `uv-cache` and `ide-caches`. Without measuring them it takes about nine.
+The preview ends its list with **Not included**: the rules that are off by default and whose folders hold something, each with what removing it costs. Their sizes are not measured. A large package cache can hold millions of files, and measuring the ones nobody asked for was most of a preview's time: on one developer's Mac the preview took 95 to 120 seconds, nearly all of it on `uv-cache` and `ide-caches`. Without measuring them it took about nine, and about four since everything a preview found is measured together, in one pass over the disk.
 
 - `--sizes` measures them, with sizes, largest first. It can take minutes.
 - `--include <rule>` adds one to the clean, which measures it as part of the plan.

@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 mod live;
 mod marks;
 mod saved;
+mod tree;
 
 pub use live::{Folder, Listing, Live, Row, list};
 pub use marks::{Command, Covered, Marker};
@@ -23,9 +25,10 @@ pub(crate) use saved::forget as forget_in;
 pub fn forget_saved(env: &crate::Env) {
     forget_in(&env.data_dir());
 }
-pub use saved::{KEPT_FOR, Scanned, saved_file, scan_or_saved};
+pub use saved::{KEPT_FOR, QUICK_FOR, Rescan, Scanned, saved_file, scan_or_saved};
+pub use tree::tree_files;
 
-use crate::fsutil::{Folder as Walked, LinkSet, disk_size, first_sighting, threads, walk};
+use crate::fsutil::{Folder as Walked, Item, LinkSet, Reader, Way, first_sighting, threads, walk};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
@@ -122,40 +125,147 @@ pub fn scan(root: &Path, options: &Options) -> Result<Report> {
 /// Like [`scan`], but reports progress and returns [`Error::Cancelled`] soon
 /// after [`Progress::cancel`] is called.
 pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -> Result<Report> {
+    scan_by(root, options, progress, Way::Best)
+}
+
+fn scan_by(root: &Path, options: &Options, progress: &Progress, way: Way) -> Result<Report> {
+    scan_into(root, options, progress, way, None)
+}
+
+/// Where a folder is in the walk.
+struct Tag {
+    /// The root's child it is in, as an index into `Part::entries` of the
+    /// part that read the root; the root has none.
+    top: Option<u32>,
+    /// Its id in the tree being saved, and its parent's; 0 when none is.
+    id: u32,
+    parent: u32,
+    /// Its id in the base tree of a quick rescan, when the base has it.
+    old: Option<u32>,
+    /// Queued from the base's names by a folder that was not read again:
+    /// it must still be there, as a folder.
+    saved: bool,
+}
+
+/// A scan, writing its folder tree into `sink` when there is one. The
+/// report is the same either way.
+fn scan_into(
+    root: &Path,
+    options: &Options,
+    progress: &Progress,
+    way: Way,
+    sink: Option<&tree::Sink>,
+) -> Result<Report> {
+    walk_into(root, options, progress, way, sink, None, threads()).map(|(report, _)| report)
+}
+
+/// What a walk counted besides the report: for a quick rescan, how many
+/// folders it took from the base and how many it read, and the hard-linked
+/// files it must answer for afterwards.
+#[derive(Default)]
+struct Tally {
+    reused: u64,
+    read: u64,
+    sightings: Vec<tree::Sighting>,
+}
+
+/// The walk behind [`scan_into`], and behind a quick rescan when `quick`
+/// is given: then each folder but the root is looked at first, and one the
+/// base may answer for is taken from it rather than read.
+fn walk_into(
+    root: &Path,
+    options: &Options,
+    progress: &Progress,
+    way: Way,
+    sink: Option<&tree::Sink>,
+    quick: Option<&tree::Quick<'_>>,
+    threads: usize,
+) -> Result<(Report, Tally)> {
     let root = real_root(root)?;
     let seen = Mutex::new(LinkSet::new());
     let top_files = options.top_files;
+    let stopped = || progress.is_cancelled() || quick.is_some_and(tree::Quick::stopped);
 
-    // A folder's tag is the root's child it is in, as an index into
-    // `Part::entries` of the part that read the root; the root has none.
     let parts = walk(
-        threads(),
+        threads,
         Walked {
             path: root.clone(),
-            tag: None,
+            tag: Tag {
+                top: None,
+                id: 0,
+                parent: 0,
+                old: quick.map(|_| 0),
+                saved: false,
+            },
         },
-        &|| progress.is_cancelled(),
-        Part::default,
-        |part: &mut Part, folder: Walked<Option<u32>>, next| {
-            let Ok(entries) = std::fs::read_dir(&folder.path) else {
-                part.unreadable += 1;
-                return;
-            };
+        &stopped,
+        || {
+            (
+                Reader::new(way),
+                Part::default(),
+                sink.map(tree::Taking::new),
+            )
+        },
+        |(reader, part, taking): &mut (Reader, Part, Option<tree::Taking>),
+         folder: Walked<Tag>,
+         next| {
+            // A quick rescan looks at every folder's own details first: they
+            // decide whether it is read, and they are what its record keeps.
+            let looked = quick.map(|quick| {
+                let meta = folder.path.symlink_metadata();
+                if folder.tag.saved && !meta.as_ref().is_ok_and(fs::Metadata::is_dir) {
+                    quick.fail("a folder the tree holds is gone or is no longer a folder");
+                }
+                (quick, meta.ok())
+            });
+            if let Some((quick, meta)) = &looked {
+                if quick.stopped() {
+                    return;
+                }
+                if let (Some(top), Some(old), Some(meta)) = (folder.tag.top, folder.tag.old, meta)
+                    && quick.reusable(old, meta)
+                {
+                    let mut reused = tree::Reused {
+                        part,
+                        taking: taking.as_mut(),
+                        next,
+                        seen: &seen,
+                        top_files,
+                        progress: &progress.files,
+                    };
+                    quick.reuse(&mut reused, &folder.path, &folder.tag, top, old);
+                    return;
+                }
+                part.read += 1;
+            }
+            if let Some(taking) = taking.as_mut() {
+                match &looked {
+                    Some((_, meta)) => taking.begin_with(
+                        &folder.path,
+                        meta.as_ref(),
+                        folder.tag.id,
+                        folder.tag.parent,
+                    ),
+                    None => taking.begin(&folder.path, folder.tag.id, folder.tag.parent),
+                }
+            }
             let mut files = 0;
-            for entry in entries {
-                let Ok(entry) = entry else {
-                    part.unreadable += 1;
-                    continue;
+            let read = reader.read(&folder.path, |item| {
+                let (name, is_dir) = match &item {
+                    Item::Folder(name) => (name, true),
+                    Item::Other(name, _) => (name, false),
+                    Item::Unreadable => {
+                        part.unreadable += 1;
+                        if let Some(taking) = taking.as_mut() {
+                            taking.unreadable();
+                        }
+                        return;
+                    }
                 };
-                let Ok(kind) = entry.file_type() else {
-                    part.unreadable += 1;
-                    continue;
-                };
-                let is_dir = kind.is_dir();
-                let top = match folder.tag {
+                let top = match folder.tag.top {
                     Some(top) => top,
                     None => {
-                        let name = entry.file_name();
+                        let name = name.to_os_string();
                         part.entries.push(Entry {
                             name: name.to_string_lossy().into_owned(),
                             path: root.join(&name),
@@ -167,44 +277,84 @@ pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -
                         (part.entries.len() - 1) as u32
                     }
                 };
-                if is_dir {
-                    part.dir_count += 1;
-                    next.push(Walked {
-                        path: entry.path(),
-                        tag: Some(top),
-                    });
-                    continue;
-                }
-                let Ok(meta) = entry.metadata() else {
-                    part.unreadable += 1;
-                    continue;
+                let (name, facts) = match item {
+                    Item::Folder(name) => {
+                        part.dir_count += 1;
+                        let id = taking.as_mut().map_or(0, tree::Taking::child);
+                        let old = quick.and_then(|quick| quick.old_child(folder.tag.old, &name));
+                        next.push(Walked {
+                            path: name.path(),
+                            tag: Tag {
+                                top: Some(top),
+                                id,
+                                parent: folder.tag.id,
+                                old,
+                                saved: false,
+                            },
+                        });
+                        return;
+                    }
+                    Item::Other(name, Some(facts)) => (name, facts),
+                    Item::Other(_, None) | Item::Unreadable => {
+                        part.unreadable += 1;
+                        if let Some(taking) = taking.as_mut() {
+                            taking.unreadable();
+                        }
+                        return;
+                    }
                 };
                 files += 1;
+                if let Some(taking) = taking.as_mut() {
+                    taking.file(&name, &facts);
+                }
+                if let Some(quick) = quick
+                    && let Some(sighting) = quick.sighting(&name, &facts)
+                {
+                    part.sightings.push(sighting);
+                }
                 let counted = part.top(top);
                 counted.1 += 1;
-                if !first_sighting(&meta, &seen) {
-                    continue;
+                if !first_sighting(&facts, &seen) {
+                    return;
                 }
-                let bytes = disk_size(&meta);
+                let bytes = facts.disk_size;
                 part.top(top).0 += bytes;
                 part.total_bytes += bytes;
                 // A file's path is made only when it may enter the largest.
                 // A tie with the smallest kept goes in too, so the path
                 // decides it, whatever order the walk handed the two over in.
-                let smallest_kept = part.largest.peek().map(|Reverse((kept, _))| *kept);
-                let enters = part.largest.len() < top_files
-                    || smallest_kept.is_some_and(|kept| bytes >= kept);
-                if top_files > 0 && enters {
-                    keep_largest(&mut part.largest, (bytes, entry.path()), top_files);
+                if part.may_enter(bytes, top_files) {
+                    keep_largest(&mut part.largest, (bytes, name.path()), top_files);
                 }
+            });
+            if let Some(taking) = taking.as_mut() {
+                taking.end(read.is_ok());
+            }
+            if read.is_err() {
+                part.unreadable += 1;
+                return;
             }
             part.file_count += files;
             progress.files.fetch_add(files, Ordering::Relaxed);
         },
     );
+    // A stopped walk saves nothing: what was written goes with the sink.
     if progress.is_cancelled() {
         return Err(Error::Cancelled);
     }
+    let mut tally = Tally::default();
+    let parts: Vec<Part> = parts
+        .into_iter()
+        .map(|(_, mut part, taking)| {
+            if let (Some(sink), Some(taking)) = (sink, taking) {
+                sink.close(taking);
+            }
+            tally.reused += part.reused;
+            tally.read += part.read;
+            tally.sightings.append(&mut part.sightings);
+            part
+        })
+        .collect();
 
     let mut report = Report {
         root,
@@ -250,7 +400,7 @@ pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -
         .map(|Reverse((bytes, path))| File { path, bytes })
         .collect();
 
-    Ok(report)
+    Ok((report, tally))
 }
 
 /// What one thread of a [`scan`] counted.
@@ -265,9 +415,23 @@ struct Part {
     dir_count: u64,
     unreadable: u64,
     largest: BinaryHeap<Reverse<(u64, PathBuf)>>,
+    /// Of a quick rescan: folders taken from the base, folders read, and
+    /// the hard-linked files met that the base may also hold.
+    reused: u64,
+    read: u64,
+    sightings: Vec<tree::Sighting>,
 }
 
 impl Part {
+    /// Whether a file this size may enter the largest kept: while there is
+    /// room, or when it is at least the smallest kept.
+    fn may_enter(&self, bytes: u64, top_files: usize) -> bool {
+        let smallest_kept = self.largest.peek().map(|Reverse((kept, _))| *kept);
+        let enters =
+            self.largest.len() < top_files || smallest_kept.is_some_and(|kept| bytes >= kept);
+        top_files > 0 && enters
+    }
+
     fn top(&mut self, index: u32) -> &mut (u64, u64) {
         let index = index as usize;
         if self.tops.len() <= index {
@@ -403,6 +567,33 @@ mod tests {
             (folder.unreadable, folder.file_count, folder.dir_count),
             (1, 1, 2)
         );
+    }
+
+    /// Read the bulk way or with `std` alone, a scan says the same of every
+    /// folder of a tree holding each kind of entry.
+    #[test]
+    fn a_scan_gives_the_same_report_each_way() {
+        use crate::fsutil::Way;
+        use crate::fsutil::test_tree::{FOLDERS, Tree};
+
+        let tree = Tree::new(true);
+        let options = Options { top_files: 10 };
+        let report = |path: &Path, way| {
+            scan_by(path, &options, &Progress::default(), way)
+                .map(|report| serde_json::to_value(report).unwrap())
+                .map_err(|e| e.to_string())
+        };
+        for folder in FOLDERS {
+            let path = tree.root.join(folder);
+            assert_eq!(
+                report(&path, Way::Best),
+                report(&path, Way::Std),
+                "{folder}"
+            );
+        }
+        let whole = report(&tree.root, Way::Best).unwrap();
+        assert!(whole["file_count"].as_u64().unwrap() > 5000);
+        assert_eq!(whole["largest_files"].as_array().unwrap().len(), 10);
     }
 
     #[test]

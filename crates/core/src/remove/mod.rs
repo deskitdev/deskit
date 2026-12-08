@@ -10,8 +10,8 @@
 //! folder is left where it is and reported.
 //!
 //! The entries are named by the code that writes them ([`Store`],
-//! [`KeepList`], [`SavedFolders`], [`Env::debug_log`], [`analyze::saved_file`]), so this
-//! cannot drift from where they really are.
+//! [`KeepList`], [`SavedFolders`], [`Env::debug_log`], [`analyze::saved_file`],
+//! [`analyze::tree_files`]), so this cannot drift from where they really are.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,8 @@ pub enum What {
     /// The folders saved for `dkit purge`.
     PurgeFolders,
     DebugLog,
-    /// The results `dkit analyze` keeps for a few minutes.
+    /// The results `dkit analyze` keeps for a few minutes, and the folder
+    /// trees it keeps to count again quickly.
     AnalyzeResults,
     /// A file left half-written by a save that was interrupted.
     Unfinished,
@@ -275,11 +276,14 @@ pub fn execute(env: &Env, install: &Install, exe: &Path) -> Result<Outcome> {
 
 /// Deskit's own entries, each named by the code that writes it.
 fn owned(env: &Env, store: &Store) -> Vec<(What, PathBuf)> {
+    let [tree_1, tree_2] = analyze::tree_files(env);
     let files = [
         (What::KeepList, KeepList::file_for(env)),
         (What::PurgeFolders, SavedFolders::file_for(env)),
         (What::DebugLog, env.debug_log()),
         (What::AnalyzeResults, analyze::saved_file(env)),
+        (What::AnalyzeResults, tree_1),
+        (What::AnalyzeResults, tree_2),
     ];
     let mut owned = vec![(What::Runs, store.runs_dir())];
     for (what, file) in files {
@@ -564,6 +568,29 @@ mod tests {
         let done = execute(&env, &install, &exe).unwrap();
         assert_eq!(whats(&done.removed), whats(&planned.items));
         assert!(done.data_dir_removed && !saved.exists());
+    }
+
+    #[test]
+    fn the_saved_folder_trees_are_listed_and_deleted() {
+        let home = Home::new();
+        let env = home.env();
+        let (install, exe) = home.install("bin/dkit");
+        let [tree_1, tree_2] = analyze::tree_files(&env);
+        fs::create_dir_all(env.data_dir()).unwrap();
+        fs::write(&tree_1, "a tree").unwrap();
+        fs::write(&tree_2, "another").unwrap();
+        fs::write(temp_beside(&tree_2), "half").unwrap();
+
+        let planned = plan(&env, &install, &exe).unwrap();
+        assert_eq!(
+            whats(&planned.items),
+            [What::AnalyzeResults, What::AnalyzeResults, What::Unfinished]
+        );
+        assert_eq!(planned.items[0].path, tree_1);
+        assert!(planned.left_alone.is_empty(), "{:?}", planned.left_alone);
+        let done = execute(&env, &install, &exe).unwrap();
+        assert_eq!(whats(&done.removed), whats(&planned.items));
+        assert!(done.data_dir_removed && !tree_1.exists() && !tree_2.exists());
     }
 
     #[test]

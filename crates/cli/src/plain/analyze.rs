@@ -1,12 +1,12 @@
 //! The one-shot `dkit analyze` report.
 
 use std::fmt::Write;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use deskit_core::analyze::{Command, Covered, Report};
+use deskit_core::analyze::{Command, Covered, Report, Rescan, Scanned};
 use deskit_core::format;
 
-use super::{Style, columns, fraction, plural, squeeze, squeeze_start, wrap};
+use super::{Style, columns, count, fraction, plural, span, squeeze, squeeze_start, wrap};
 
 const BAR: usize = 16;
 /// Columns before an entry's name: indent, size, bar and share.
@@ -42,21 +42,79 @@ pub fn hint(covered: &Covered) -> String {
     }
 }
 
+/// How a report was made, when it is not a full count made just now: the
+/// note under its heading says so.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Made {
+    /// How old the report is, when it is a saved one.
+    pub saved: Option<Duration>,
+    /// What a quick rescan read again, and how long ago the full count it
+    /// took the rest from was made.
+    pub rescan: Option<(Rescan, Duration)>,
+}
+
+impl Made {
+    /// From what `scan_or_saved` answered, `now` being when it was asked.
+    pub fn of(scanned: &Scanned, now: SystemTime) -> Self {
+        let ago = |unix: u64| {
+            now.duration_since(UNIX_EPOCH + Duration::from_secs(unix))
+                .unwrap_or_default()
+        };
+        Self {
+            saved: scanned.from_saved.then(|| ago(scanned.scanned_unix)),
+            rescan: scanned
+                .rescan
+                .map(|rescan| (rescan, ago(rescan.full_scan_unix))),
+        }
+    }
+
+    fn note(&self) -> Option<String> {
+        match (self.saved, self.rescan) {
+            (None, None) => None,
+            (Some(age), None) => Some(from_saved(age)),
+            (saved, Some((rescan, full))) => Some(quick(saved, &rescan, full)),
+        }
+    }
+}
+
+fn ago(age: Duration) -> String {
+    format!("{} ago", span(age))
+}
+
 /// Says that the report is a saved one, how old it is, and how to have a
 /// new one.
 fn from_saved(age: Duration) -> String {
-    let minutes = age.as_secs() / 60;
-    let when = if minutes == 0 {
-        "under a minute".to_string()
-    } else {
-        plural(minutes, "minute", "minutes")
+    format!("From a scan {}. `--fresh` scans again.", ago(age))
+}
+
+/// Says that only some folders were read, what the rest is from, what that
+/// can miss, and how to count everything. `saved` is set when the quick
+/// rescan's report is itself a saved one.
+fn quick(saved: Option<Duration>, rescan: &Rescan, full: Duration) -> String {
+    // The scanned folder is always read, and the heading counts only the
+    // folders inside it: so does this, so the two numbers agree.
+    let read = rescan.folders_read.saturating_sub(1);
+    let of = (rescan.folders_reused + rescan.folders_read).saturating_sub(1);
+    let read = format!(
+        "{} of {} again",
+        count(read),
+        plural(of, "folder", "folders")
+    );
+    let start = match saved {
+        None => format!("Read {read}"),
+        Some(age) => format!("From a scan {} that read {read}", ago(age)),
     };
-    format!("From a scan {when} ago. `--fresh` scans again.")
+    format!(
+        "{start}; the rest is from the full count {}. A file that only grew or shrank in place \
+         may be missed. `--fresh` counts everything.",
+        ago(full)
+    )
 }
 
 /// `limit` caps how many entries are listed; the totals always cover
-/// everything. `saved` is how old the scan is, when the report is a saved one.
-pub fn render(r: &Report, limit: usize, saved: Option<Duration>, style: Style) -> String {
+/// everything. `made` says whether the report is a saved one or a quick
+/// rescan, for the note under the heading.
+pub fn render(r: &Report, limit: usize, made: Made, style: Style) -> String {
     let mut out = String::new();
     let o = &mut out;
 
@@ -78,8 +136,8 @@ pub fn render(r: &Report, limit: usize, saved: Option<Duration>, style: Style) -
         style.bold(&total),
         style.dim(&counts)
     );
-    if let Some(age) = saved {
-        for line in wrap(&from_saved(age), style.width.saturating_sub(4)) {
+    if let Some(note) = made.note() {
+        for line in wrap(&note, style.width.saturating_sub(4)) {
             let _ = writeln!(o, "  {}", style.dim(&line));
         }
     }
@@ -197,7 +255,7 @@ mod tests {
         }
         let report = scan(dir.path(), &Options { top_files: 2 }).unwrap();
 
-        let text = render(&report, 2, None, Style::plain());
+        let text = render(&report, 2, Made::default(), Style::plain());
         let position = |needle: &str| {
             text.find(needle)
                 .unwrap_or_else(|| panic!("{needle}\n{text}"))
@@ -209,7 +267,7 @@ mod tests {
         assert!(text.contains("Largest files") && text.contains("big/f.bin"));
         assert!(!text.contains('\x1b'));
 
-        assert!(render(&report, 10, None, Style::plain()).contains("small/"));
+        assert!(render(&report, 10, Made::default(), Style::plain()).contains("small/"));
 
         // A file deep in the tree is shortened to fit, keeping its name.
         let deep = dir.path().join("a".repeat(40)).join("b".repeat(40));
@@ -217,7 +275,7 @@ mod tests {
         fs::write(deep.join("huge.bin"), vec![1u8; 900_000]).unwrap();
         let report = scan(dir.path(), &Options { top_files: 2 }).unwrap();
         let style = Style::plain();
-        let text = render(&report, 10, None, style);
+        let text = render(&report, 10, Made::default(), style);
         assert!(text.contains("…") && text.contains("huge.bin"), "{text}");
         assert!(text.lines().all(|l| columns(l) <= style.width), "{text}");
     }
@@ -240,7 +298,7 @@ mod tests {
             fs::write(dir.path().join(name).join("f.bin"), vec![1u8; 5_000]).unwrap();
         }
         let mut report = scan(dir.path(), &Options { top_files: 0 }).unwrap();
-        let plain = render(&report, 10, None, Style::plain());
+        let plain = render(&report, 10, Made::default(), Style::plain());
         assert!(
             !plain.contains("Marked") && !plain.contains("clean"),
             "{plain}"
@@ -255,7 +313,7 @@ mod tests {
             "node_modules",
             covered(Command::Purge, "node-modules", true),
         );
-        let text = render(&report, 10, None, Style::plain());
+        let text = render(&report, 10, Made::default(), Style::plain());
         assert!(
             text.contains("node_modules/  purge: node-modules\n"),
             "{text}"
@@ -278,7 +336,7 @@ mod tests {
             &long,
             covered(Command::Clean, "model-downloads", false),
         );
-        let text = render(&report, 10, None, Style::plain());
+        let text = render(&report, 10, Made::default(), Style::plain());
         assert!(text.contains("cache/  clean: app-caches\n"), "{text}");
         assert!(text.contains("…") && text.contains("  clean: model-downloads, off\n"));
         let said = flat(&text);
@@ -288,7 +346,7 @@ mod tests {
         assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
 
         // A mark on an entry the limit leaves out brings no explanation.
-        let cut = render(&report, 0, None, Style::plain());
+        let cut = render(&report, 0, Made::default(), Style::plain());
         assert!(!cut.contains("Marked"), "{cut}");
     }
 
@@ -313,6 +371,13 @@ mod tests {
         );
     }
 
+    fn saved(secs: u64) -> Made {
+        Made {
+            saved: Some(Duration::from_secs(secs)),
+            rescan: None,
+        }
+    }
+
     #[test]
     fn a_saved_report_says_how_old_it_is_under_the_heading() {
         let dir = tempfile::tempdir().unwrap();
@@ -320,11 +385,11 @@ mod tests {
         fs::write(dir.path().join("big/f.bin"), vec![1u8; 4_000]).unwrap();
         let report = scan(dir.path(), &Options::default()).unwrap();
 
-        let fresh = render(&report, 10, None, Style::plain());
+        let fresh = render(&report, 10, Made::default(), Style::plain());
         assert!(!fresh.contains("From a scan"), "{fresh}");
 
         let style = Style::plain();
-        let text = render(&report, 10, Some(Duration::from_secs(200)), style);
+        let text = render(&report, 10, saved(200), style);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
             lines[2], "  From a scan 3 minutes ago. `--fresh` scans again.",
@@ -332,16 +397,109 @@ mod tests {
         );
         assert_eq!(lines[3], "");
         assert!(text.lines().all(|l| columns(l) <= style.width), "{text}");
-        let soon = render(&report, 10, Some(Duration::from_secs(20)), style);
+        let soon = render(&report, 10, saved(20), style);
         assert!(soon.contains("From a scan under a minute ago."), "{soon}");
-        let one = render(&report, 10, Some(Duration::from_secs(61)), style);
+        let one = render(&report, 10, saved(61), style);
         assert!(one.contains("From a scan 1 minute ago."), "{one}");
+    }
+
+    #[test]
+    fn a_quick_rescan_says_what_it_read_again_and_what_it_may_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("big")).unwrap();
+        fs::write(dir.path().join("big/f.bin"), vec![1u8; 4_000]).unwrap();
+        let report = scan(dir.path(), &Options::default()).unwrap();
+        let now = UNIX_EPOCH + Duration::from_secs(1_900_000_000);
+        let unix = |ago: u64| 1_900_000_000 - ago;
+        // The scanned folder is among those read, and the heading counts
+        // only the folders inside it; the note counts as the heading does.
+        let scanned = |from_saved: bool, reused: u64, read: u64| Scanned {
+            report: report.clone(),
+            from_saved,
+            scanned_unix: unix(if from_saved { 200 } else { 0 }),
+            rescan: Some(Rescan {
+                full_scan_unix: unix(5 * 3_600 + 600),
+                folders_reused: reused,
+                folders_read: read,
+            }),
+        };
+        let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        let style = Style::plain();
+        let made = Made::of(&scanned(false, 183_270, 1_205), now);
+        let text = render(&report, 10, made, style);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[2].starts_with("  Read 1,204 of 184,474 folders again;"),
+            "{text}"
+        );
+        assert!(
+            flat(&text).contains(
+                "Read 1,204 of 184,474 folders again; the rest is from the full count 5 hours \
+                 ago. A file that only grew or shrank in place may be missed. `--fresh` counts \
+                 everything."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("From a scan"), "{text}");
+
+        // Asked again within minutes: the saved report of a quick rescan
+        // says both how old it is and what it read.
+        let made = Made::of(&scanned(true, 183_270, 1_205), now);
+        let said = flat(&render(&report, 10, made, style));
+        assert!(
+            said.contains(
+                "From a scan 3 minutes ago that read 1,204 of 184,474 folders again; the rest \
+                 is from the full count 5 hours ago."
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("scans again"), "{said}");
+
+        // A full count made now says nothing; a saved one only its age.
+        let full = Scanned {
+            rescan: None,
+            ..scanned(false, 0, 0)
+        };
+        assert!(Made::of(&full, now).note().is_none());
+        let saved_full = Scanned {
+            rescan: None,
+            ..scanned(true, 0, 0)
+        };
+        assert_eq!(
+            Made::of(&saved_full, now).note().unwrap(),
+            "From a scan 3 minutes ago. `--fresh` scans again."
+        );
+
+        // The note wraps within every width, whatever the numbers.
+        for reused in [183_270, 98_765_432_100] {
+            for width in [60, 80, 96] {
+                let style = Style {
+                    width,
+                    ..Style::plain()
+                };
+                for from_saved in [false, true] {
+                    let made = Made::of(&scanned(from_saved, reused, 12_345_678_901), now);
+                    let text = render(&report, 10, made, style);
+                    assert!(text.lines().all(|l| columns(l) <= width), "{text}");
+                    assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
+                }
+            }
+        }
+        let made = Made::of(&scanned(false, 98_765_432_100, 12_345_678_901), now);
+        let said = flat(&render(&report, 10, made, style));
+        assert!(
+            said.contains("Read 12,345,678,900 of 111,111,111,000 folders again;"),
+            "{said}"
+        );
     }
 
     #[test]
     fn empty_folder() {
         let dir = tempfile::tempdir().unwrap();
         let report = scan(dir.path(), &Options::default()).unwrap();
-        assert!(render(&report, 10, None, Style::plain()).contains("This folder is empty."));
+        assert!(
+            render(&report, 10, Made::default(), Style::plain()).contains("This folder is empty.")
+        );
     }
 }

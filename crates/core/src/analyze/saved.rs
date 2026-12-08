@@ -21,15 +21,18 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Options, Report, real_root, scan};
+#[cfg(test)]
+use super::scan;
+use super::tree::{self, Limits, Tree};
+use super::{Options, Progress, Report, real_root};
 use crate::Result;
 use crate::env::{Env, real_path};
-use crate::fsutil::temp_beside;
+use crate::fsutil::{device_of, temp_beside, threads, time_ns};
 
 /// How long a saved result is used for.
 pub const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
@@ -48,6 +51,11 @@ const FILE_NAME: &str = "analyze.json";
 /// good part of what the scan does.
 const MOST_ENTRIES: usize = 10_000;
 
+/// How long after a folder's last full count a repeat scan may read only
+/// the folders that changed since, from the folder tree that count saved.
+/// A chain of such scans never moves it: it counts from the last full one.
+pub const QUICK_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// A report, and whether it is one saved earlier.
 #[derive(Debug, Clone, Serialize)]
 pub struct Scanned {
@@ -57,6 +65,24 @@ pub struct Scanned {
     pub from_saved: bool,
     /// When the scan that made the report started, in seconds since 1970.
     pub scanned_unix: u64,
+    /// Set when the report was made by a quick rescan: the folders that
+    /// changed since the last full count were read again, and the rest
+    /// taken from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rescan: Option<Rescan>,
+}
+
+/// What a quick rescan read again and what it took from the last full
+/// count. A file that only grew or shrank in place, in a folder not read
+/// again, may be missed; a fresh scan counts everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rescan {
+    /// When the last full count started, in seconds since 1970.
+    pub full_scan_unix: u64,
+    /// Folders taken from the last full count as they were.
+    pub folders_reused: u64,
+    /// Folders read again, the scanned folder itself among them.
+    pub folders_read: u64,
 }
 
 /// Where saved results are kept for `env`, whether or not the file exists.
@@ -81,6 +107,19 @@ pub fn scan_or_saved(
     fresh: bool,
     now: SystemTime,
 ) -> Result<Scanned> {
+    scan_or_saved_with(env, root, options, fresh, now, &Limits::default())
+}
+
+/// [`scan_or_saved`] with the limits on when a folder tree is kept given,
+/// so tests can keep one of a small folder.
+pub(super) fn scan_or_saved_with(
+    env: &Env,
+    root: &Path,
+    options: &Options,
+    fresh: bool,
+    now: SystemTime,
+    limits: &Limits,
+) -> Result<Scanned> {
     let root = real_root(root)?;
     let data_dir = env.data_dir();
     // Read before the walk, so a change made while it runs is a change.
@@ -104,13 +143,27 @@ pub fn scan_or_saved(
                     report,
                     from_saved: true,
                     scanned_unix: record.scanned_unix,
+                    rescan: record.rescan,
                 });
             }
             Some(why) => log::debug!("analyze: the saved result is not used: {why}"),
         }
     }
 
-    let report = scan(&root, options)?;
+    let progress = Progress::default();
+    let mut load = Duration::ZERO;
+    let quick = if fresh {
+        None
+    } else {
+        quick(env, &root, options, now, limits, &progress, &mut load)?
+    };
+    let (report, rescan) = match quick {
+        Some(quick) => quick,
+        None => (
+            tree::scan_and_save_timed(env, &root, options, now, limits, &progress, load)?,
+            None,
+        ),
+    };
     let scanned_unix = unix(now);
     match top {
         Some(top) => {
@@ -123,6 +176,7 @@ pub fn scan_or_saved(
                     top_files: options.top_files,
                     top,
                     report: report.clone(),
+                    rescan,
                 },
             );
             records.truncate(MOST);
@@ -137,12 +191,82 @@ pub fn scan_or_saved(
         report,
         from_saved: false,
         scanned_unix,
+        rescan,
     })
+}
+
+/// A quick rescan of `root` (a real path) from the tree its last full count
+/// saved, or `None` when there is none to use or it cannot answer exactly:
+/// then a full scan is the answer. Only on Unix, for a tree of this very
+/// folder on the home folder's device whose last full count is less than
+/// [`QUICK_FOR`] old and not later than now. `load` is set to the time spent
+/// finding the tree, for the debug log.
+fn quick(
+    env: &Env,
+    root: &Path,
+    options: &Options,
+    now: SystemTime,
+    limits: &Limits,
+    progress: &Progress,
+    load: &mut Duration,
+) -> Result<Option<(Report, Option<Rescan>)>> {
+    if !cfg!(unix) {
+        return Ok(None);
+    }
+    let started = Instant::now();
+    let base = Tree::find(&env.data_dir(), root);
+    *load = started.elapsed();
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    if let Some(why) = not_for_now(&base, env, root, now) {
+        log::debug!("analyze: the saved folder tree is not used: {why}");
+        return Ok(None);
+    }
+    let full_scan_unix = base.trailer().full_scan_unix;
+    let done = tree::rescan(
+        env,
+        root,
+        options,
+        now,
+        limits,
+        progress,
+        &base,
+        threads(),
+        *load,
+    )?;
+    Ok(done.map(|done| {
+        let rescan = Rescan {
+            full_scan_unix,
+            folders_reused: done.reused,
+            folders_read: done.read,
+        };
+        (done.report, Some(rescan))
+    }))
+}
+
+/// Why the tree `base` saved for `root` is not to be used now, or `None`.
+fn not_for_now(base: &Tree, env: &Env, root: &Path, now: SystemTime) -> Option<&'static str> {
+    let trailer = base.trailer();
+    let dev = |path: &Path| path.symlink_metadata().ok().as_ref().and_then(device_of);
+    if dev(env.home()) != Some(trailer.dev) || dev(root) != Some(trailer.dev) {
+        return Some("the folder is not on the disk it was, or not on home's");
+    }
+    // A tree from the future means the clock moved: what it judged settled
+    // may not be.
+    if trailer.full_scan_unix > unix(now) || i128::from(trailer.scanned_ns) > time_ns(now) {
+        return Some("it was made later than now");
+    }
+    if unix(now) - trailer.full_scan_unix >= QUICK_FOR.as_secs() {
+        return Some("its last full count is 24 hours old or more");
+    }
+    None
 }
 
 /// Forgets every saved result. Called before anything is moved, deleted or
 /// put back, since the sizes saved may no longer be true afterwards.
 pub(crate) fn forget(data_dir: &Path) {
+    tree::forget(data_dir);
     let file = file_in(data_dir);
     // Only what this module could have written: a link or a folder by that
     // name was never read, so there is nothing of it to forget.
@@ -165,6 +289,10 @@ struct Record {
     top_files: usize,
     top: Top,
     report: Report,
+    /// Set when the report was made by a quick rescan. Missing from a file
+    /// written before there were any, which is what they were not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rescan: Option<Rescan>,
 }
 
 /// The folder as it was at the top: its own modification time, and each
@@ -350,7 +478,7 @@ fn write(data_dir: &Path, records: &[Record]) -> std::result::Result<(), String>
 }
 
 /// Deskit's folder must be a real folder at its own address.
-fn own_folder(data_dir: &Path) -> bool {
+pub(super) fn own_folder(data_dir: &Path) -> bool {
     let folder = data_dir.symlink_metadata().is_ok_and(|meta| meta.is_dir());
     folder && real_path(data_dir).is_ok_and(|real| real == data_dir)
 }

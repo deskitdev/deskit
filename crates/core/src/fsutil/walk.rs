@@ -93,6 +93,52 @@ where
     if next.is_empty() {
         return vec![first];
     }
+    go_on(threads, first, next, stopped, &state, &visit)
+}
+
+/// Like [`walk`], from several folders in one walk: the same threads share
+/// every start, so many small trees cost one set of threads rather than one
+/// set each. Each start is read once, as a folder `visit` was handed with
+/// that start's tag; a folder inside two starts is read once for each.
+/// With no start nothing is read; with one this is [`walk`].
+pub(crate) fn walk_many<T, S>(
+    threads: usize,
+    mut starts: Vec<Folder<T>>,
+    stopped: &(dyn Fn() -> bool + Sync),
+    state: impl Fn() -> S + Sync,
+    visit: impl Fn(&mut S, Folder<T>, &mut Vec<Folder<T>>) + Sync,
+) -> Vec<S>
+where
+    T: Send,
+    S: Send,
+{
+    if starts.len() <= 1 {
+        return match starts.pop() {
+            Some(start) => walk(threads, start, stopped, state, visit),
+            None => vec![state()],
+        };
+    }
+    // Folders are taken from the end, so the first start is read first.
+    starts.reverse();
+    go_on(threads, state(), starts, stopped, &state, &visit)
+}
+
+/// Reads `next` and everything it leads to, on the calling thread with
+/// `first` as its state and on up to `threads - 1` more.
+fn go_on<T, S, F, V>(
+    threads: usize,
+    mut first: S,
+    mut next: Vec<Folder<T>>,
+    stopped: &(dyn Fn() -> bool + Sync),
+    state: &F,
+    visit: &V,
+) -> Vec<S>
+where
+    T: Send,
+    S: Send,
+    F: Fn() -> S + Sync,
+    V: Fn(&mut S, Folder<T>, &mut Vec<Folder<T>>) + Sync,
+{
     if threads <= 1 {
         while let Some(folder) = next.pop() {
             if stopped() {
@@ -173,124 +219,5 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use super::*;
-
-    /// Every folder of the tree, reached once, on one thread or several.
-    fn folders(threads: usize, root: &std::path::Path) -> Vec<PathBuf> {
-        let states = walk(
-            threads,
-            Folder {
-                path: root.to_path_buf(),
-                tag: (),
-            },
-            &|| false,
-            Vec::new,
-            |seen: &mut Vec<PathBuf>, folder, next| {
-                for entry in fs::read_dir(&folder.path).unwrap().flatten() {
-                    if entry.file_type().unwrap().is_dir() {
-                        next.push(Folder {
-                            path: entry.path(),
-                            tag: (),
-                        });
-                    }
-                }
-                seen.push(folder.path);
-            },
-        );
-        let mut all: Vec<PathBuf> = states.into_iter().flatten().collect();
-        all.sort();
-        all
-    }
-
-    fn tree() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        for i in 0..8 {
-            for j in 0..5 {
-                fs::create_dir_all(dir.path().join(format!("{i}/{j}/deep"))).unwrap();
-            }
-        }
-        dir
-    }
-
-    #[test]
-    fn every_folder_is_read_once_on_one_thread_or_several() {
-        let dir = tree();
-        let one = folders(1, dir.path());
-        assert_eq!(one.len(), 1 + 8 + 8 * 5 + 8 * 5);
-        for threads in [2, 4, 6] {
-            assert_eq!(folders(threads, dir.path()), one, "{threads} threads");
-        }
-    }
-
-    #[test]
-    fn a_folder_with_nothing_below_is_read_on_the_calling_thread() {
-        let dir = tempfile::tempdir().unwrap();
-        let caller = std::thread::current().id();
-        walk(
-            6,
-            Folder {
-                path: dir.path().to_path_buf(),
-                tag: (),
-            },
-            &|| false,
-            || (),
-            |_, _, _| assert_eq!(std::thread::current().id(), caller),
-        );
-    }
-
-    #[test]
-    fn a_stop_ends_the_walk_before_the_next_folder() {
-        let dir = tree();
-        let read = AtomicUsize::new(0);
-        walk(
-            4,
-            Folder {
-                path: dir.path().to_path_buf(),
-                tag: (),
-            },
-            &|| read.load(Ordering::Relaxed) >= 3,
-            || (),
-            |_, folder, next| {
-                read.fetch_add(1, Ordering::Relaxed);
-                for entry in fs::read_dir(&folder.path).unwrap().flatten() {
-                    next.push(Folder {
-                        path: entry.path(),
-                        tag: (),
-                    });
-                }
-            },
-        );
-        // Each thread may be part-way through one folder when it is told.
-        assert!(read.load(Ordering::Relaxed) < 3 + 4);
-    }
-
-    #[test]
-    fn a_panic_in_one_thread_ends_the_walk_and_reaches_the_caller() {
-        let dir = tree();
-        let result = std::panic::catch_unwind(|| {
-            walk(
-                4,
-                Folder {
-                    path: dir.path().to_path_buf(),
-                    tag: 0u32,
-                },
-                &|| false,
-                || (),
-                |_, folder, next| {
-                    assert!(folder.tag < 2, "too deep");
-                    for entry in fs::read_dir(&folder.path).unwrap().flatten() {
-                        next.push(Folder {
-                            path: entry.path(),
-                            tag: folder.tag + 1,
-                        });
-                    }
-                },
-            )
-        });
-        assert!(result.is_err());
-    }
-}
+#[path = "walk_tests.rs"]
+mod tests;

@@ -12,7 +12,7 @@ use deskit_core::held::{
 };
 use deskit_core::status::Disk;
 
-use super::{Style, columns, dir_mark, plural, squeeze, squeeze_start, tilde};
+use super::{Style, columns, dir_mark, plural, span, squeeze, squeeze_start, tilde};
 
 const FAILURES_SHOWN: usize = 8;
 
@@ -607,17 +607,6 @@ fn hint(o: &mut String, command: &str, what: &str, style: Style) {
 
 fn age(now: SystemTime, then: SystemTime) -> Duration {
     now.duration_since(then).unwrap_or_default()
-}
-
-/// A length of time in its largest sensible unit: `7 days`, `3 hours`.
-fn span(d: Duration) -> String {
-    let secs = d.as_secs();
-    match secs {
-        0..60 => "under a minute".to_string(),
-        60..3_600 => plural(secs / 60, "minute", "minutes"),
-        3_600..86_400 => plural(secs / 3_600, "hour", "hours"),
-        _ => plural(secs / 86_400, "day", "days"),
-    }
 }
 
 /// Time left, rounded up: with 6 days and 23 hours to go, "7 days" is the

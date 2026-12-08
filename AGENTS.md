@@ -68,7 +68,7 @@ crates/core          deskit-core: all logic. No UI, no printing.
     │   ├── gpu.rs       GPU load and memory, from ioreg (macOS) or amdgpu's files (Linux)
     │   ├── fans.rs      fan speeds from hwmon (Linux); none on macOS
     │   └── fixtures/    what this Mac's tools printed, for the parsers' tests
-    ├── program.rs   runs one of the system's own tools, with a time limit
+    ├── program.rs   runs one of the system's own tools, with a time limit; starts one at a time (see below)
     ├── plist.rs     reads property lists through plutil
     ├── doctor/      a read-only report of things worth knowing
     │   ├── mod.rs       run(): the report; disk space and log size
@@ -79,10 +79,28 @@ crates/core          deskit-core: all logic. No UI, no printing.
     │   ├── mod.rs       scan(): one report when the whole walk is done
     │   ├── live.rs      Live: a scan readable while it runs, for the explorer
     │   ├── marks.rs     Marker: which entries a cleanup rule or purge kind covers
-    │   └── saved.rs     scan_or_saved(): the last result for a folder, used for 10 minutes while its top is unchanged; forgotten by every move, undo and release
+    │   ├── saved.rs     scan_or_saved(), a one-off report's answer: the last result for a folder, used for 10 minutes
+    │   │                while its top is unchanged; else, within QUICK_FOR (24 hours) of the folder's last full
+    │   │                count, a quick rescan from its tree (`Rescan` says so); else a full count. `--fresh`
+    │   │                counts in full. Forgotten, trees too, by every move, undo and release
+    │   └── tree/        the folder tree a scan saves, full or quick (Unix, the home folder's disk, 2,000 folders
+    │                    or more; a quick rescan's keeps its full count's time):
+    │                    every folder's own figures and stamp, the largest files; two slots of at most 64 MB,
+    │                    forgotten with the saved results. format.rs the bytes; sink.rs and taking.rs write it
+    │                    as the scan runs; file.rs and load.rs read it back, checked whole or not at all;
+    │                    quick.rs the quick rescan: a folder whose stamp is unchanged and was settled is
+    │                    taken from the tree, every other one read; a full count whenever the tree cannot
+    │                    answer exactly. It cannot see a file that only grew or shrank in place, outside
+    │                    the largest saved and the folders seen written in place: the report says so
     ├── fsutil/      size measuring shared by analyze, clean and purge
-    │   ├── mod.rs       measure(): a file or folder's size, files and newest change
-    │   └── walk.rs      walk(): the one folder walker, on a few threads, in no order; nothing held but the folders still to read
+    │   ├── mod.rs       measure(): a file or folder's size, files and newest change; measure_many(): several
+    │   │                in one walk, as clean and purge measure what they found
+    │   ├── entries.rs   Reader: the one way a folder's entries are read for sizes, by measure and
+    │   │                analyze alike: deskit-bulk on macOS, std elsewhere and for a folder it
+    │   │                cannot answer for; never follows a link, not even a folder that became one
+    │   ├── walk.rs      walk(): the one folder walker, on a few threads, in no order; nothing held but the folders still to read
+    │   ├── stamp.rs     a folder's stamp: its file id, both times and mode, to tell later whether it changed (Unix)
+    │   └── test_tree.rs a made-up tree with every kind of entry, for tests that read it each way and compare
     ├── held/        shared by every command that removes files
     │   ├── mod.rs       the checked move, hold policy, undo
     │   ├── store.rs     held runs, history, release
@@ -94,12 +112,14 @@ crates/core          deskit-core: all logic. No UI, no printing.
     │   │                rule covers a path
     │   ├── notes/       what clean leaves to other tools: a closed list of fixed places (places.rs),
     │   │                measured on a thread of their own; read-only, never in a plan or a total
+    │   ├── passes.rs    the planner's three passes: resolve (every check that needs no size), measure
+    │   │                (all that is left, in one walk), decide (overlaps, age limits, running apps)
     │   ├── rules.rs     rule format and parsing
     │   ├── pattern.rs   rule path patterns
     │   ├── guard.rs     what can never be cleaned
     │   └── execute.rs   execute(): the guard applied to the shared move
     ├── purge/       build folders inside projects
-    │   ├── mod.rs       plan() and execute()
+    │   ├── mod.rs       plan() and execute(); the folders found are measured together, in one walk
     │   ├── kinds.rs     the folder kinds and the proof each needs
     │   ├── location.rs  where a build folder may be
     │   └── saved.rs     the folders saved for a purge that names none
@@ -115,6 +135,13 @@ crates/core          deskit-core: all logic. No UI, no printing.
     │   └── version.rs   which of two versions is the newer
     └── remove/      Deskit itself: its own files and, where it is ours, the program
         └── mod.rs       plan() and execute(): only entries it can name
+crates/bulk          deskit-bulk: one folder's entries with each file's size on disk, modified time,
+                     links, device and file id, from macOS's getattrlistbulk in a few calls rather
+                     than one lstat per file, handed over a checked 64 KiB buffer at a time (an error
+                     says how many were handed over, so a caller never reads a folder twice);
+                     elsewhere it says Unsupported. It holds the repo's one `unsafe` function,
+                     `sys::bulk`, and so denies `unsafe_code` (allowed on that function alone)
+                     where every other crate forbids it
 crates/cli           deskit: the dkit binary
 ├── src/
 │   ├── main.rs      arguments, dispatch, JSON shapes
@@ -138,6 +165,7 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 
 ## Conventions
 
+- **`unsafe` is in one function, `sys::bulk` in `crates/bulk`, and nowhere else.** A second `unsafe`, or another system call through `libc`, is the owner's decision, not a change to make.
 - **Core returns data and never prints.** New features go into `crates/core` first, then get a thin layer in the CLI.
 - **Core explains itself with `log::debug!`, which costs nothing until `--debug` is given.** A line is for a bug report: what was considered, and why a thing was skipped, refused or moved. One per decision, not one per file looked at. The CLI's own logger in `debug.rs` is the only place that writes them out.
 - **A command that removes files gets its own folder in core** with its own limits, and moves things only through `held::execute_checked`. It never deletes in place.
@@ -174,6 +202,10 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 - **A tool's first figures are not always now.** `iostat` prints the time since startup on its first line; only a later line is a measurement. In the device tree a processor's entry name (`cpu10@200`) is not its number: `logical-cpu-id` is. A Mac GPU's `Alloc system memory` counts everything set aside for it; `In use system memory` only what running work holds. Check which one a figure is by loading the machine and watching.
 - **A `mut`, import or variable needed on one system only breaks the others,** since CI builds Linux, Windows and macOS with warnings as errors. Prefer `cfg!(...)` in an `if`, which compiles every branch everywhere, to a `#[cfg(...)]` block.
 - **macOS**: `~/.Trash` cannot be read without Full Disk Access, and `/` and `/System/Volumes/Data` are the same disk.
+- **On macOS, std's pipes are not close-on-exec at once.** `Command` makes a child's pipes and marks them close-on-exec a moment later, so a program started by another thread in between inherits the first one's pipe, and the first one's reader waits until that unrelated program ends (`ioreg` held up a second by `iostat`). `program.rs` starts one program at a time; keep it that way.
+- **A folder's times do not move when a file in it is written in place.** Only adding, removing or renaming an entry does; appending to a log leaves the folder's modified and changed times as they were (seen on APFS). A quick rescan cannot see such a write, which is why it re-reads folders that showed one, checks the largest files one by one, and says what it may miss.
+- **`getattrlistbulk` with `FSOPT_RETURN_REALDEV` gives another device id than `lstat`** for a file on the sealed system volume (`/usr/bin`: the volume's own, where `lstat` gives the volume group's). The hard-link set and the trees key on what `lstat` gives, so `crates/bulk` asks with no options; do not add that one.
+- **A fixed far-future `now` in tests is overtaken by real times.** Files a test makes carry the real ctime, which cannot be set; a constant such as `1_800_000_000` passes it on 2027-01-15, after which nothing would count as settled. Where real file times meet `now`, pass the real time plus an offset.
 
 ## Before you finish
 

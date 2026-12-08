@@ -13,10 +13,12 @@ homepage = "https://deskit.dev"
 
 [workspace.dependencies]
 deskit-core = { path = "crates/core", version = "0.1.0" }
+deskit-bulk = { path = "crates/bulk", version = "0.1.0" }
 
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 clap_complete = "4.6"
+libc = "0.2.191"
 log = "0.4"
 ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }

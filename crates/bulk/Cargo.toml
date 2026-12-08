@@ -1,0 +1,30 @@
+[package]
+name = "deskit-bulk"
+description = "Reads one folder's entries, with each file's size on disk, in a few system calls on macOS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+keywords = ["filesystem", "getattrlistbulk", "macos"]
+categories = ["filesystem"]
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# Not `workspace = true`: the workspace forbids `unsafe_code`, and a forbid
+# cannot be lifted. This crate denies it instead and allows it on the one
+# function that makes the system call (`sys::bulk`). The rest mirrors the
+# workspace's lints.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

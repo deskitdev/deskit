@@ -7,22 +7,26 @@
 mod execute;
 pub(crate) mod guard;
 pub mod notes;
+mod passes;
 mod pattern;
 pub mod rules;
 
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use serde::Serialize;
 
 pub use self::execute::execute;
 use self::guard::Guard;
+use self::passes::plan_rules;
 use self::pattern::Pattern;
 pub use self::rules::{Category, Rule};
-use crate::env::{Env, real_path};
-use crate::fsutil::measure;
+use crate::env::Env;
 use crate::held::Recovery;
 use crate::{Error, Result};
+// The planner moved to `passes`; its tests here still use these.
+#[cfg(test)]
+use {crate::env::real_path, std::time::Duration};
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -101,6 +105,26 @@ pub struct Item {
     pub bytes: u64,
     pub is_dir: bool,
     pub file_count: u64,
+}
+
+impl Group {
+    /// A rule's group with nothing in it yet.
+    fn empty(rule: &Rule, selected: bool, measured: bool) -> Self {
+        Self {
+            rule_id: rule.id.clone(),
+            name: rule.name.clone(),
+            description: rule.description.clone(),
+            category: rule.category,
+            recovery: rule.recovery,
+            selected,
+            measured,
+            bytes: 0,
+            file_count: 0,
+            items: Vec::new(),
+            unreadable: Vec::new(),
+            own_cleanup: rule.own_cleanup.clone(),
+        }
+    }
 }
 
 /// Written by hand so a size that was not measured is `null`, never 0: a
@@ -251,7 +275,8 @@ pub fn plan(rules: &[Rule], env: &Env, options: &Options, now: SystemTime) -> Re
 }
 
 /// Like [`plan`], calling `on_rule` as work on each rule begins so a UI can
-/// say what is being looked at.
+/// say what is being looked at. It is not called while what the rules found
+/// is measured; [`plan_with_steps`] says that too.
 pub fn plan_with_progress(
     rules: &[Rule],
     env: &Env,
@@ -259,7 +284,39 @@ pub fn plan_with_progress(
     now: SystemTime,
     on_rule: &mut dyn FnMut(&Rule),
 ) -> Result<Plan> {
-    plan_rules(rules, env, options, now, on_rule, None)
+    plan_with_steps(rules, env, options, now, &mut |step| {
+        if let Step::Rule(rule) = step {
+            on_rule(rule);
+        }
+    })
+}
+
+/// Where a clean's plan is, for a UI to show.
+#[derive(Debug, Clone, Copy)]
+pub enum Step<'a> {
+    /// Work on a rule begins: its locations are looked through and each
+    /// thing found is checked. Said once per rule that is looked at, in
+    /// rule-file order.
+    Rule(&'a Rule),
+    /// Every rule has been looked through, and what they found is being
+    /// measured together. Said once, as measuring starts, and only when
+    /// there is something to measure.
+    Measuring {
+        /// How many items are measured.
+        items: usize,
+    },
+}
+
+/// Like [`plan`], calling `on_step` as work on each rule begins and again
+/// as what the rules found is measured, so a UI can say what is happening.
+pub fn plan_with_steps(
+    rules: &[Rule],
+    env: &Env,
+    options: &Options,
+    now: SystemTime,
+    on_step: &mut dyn FnMut(Step<'_>),
+) -> Result<Plan> {
+    plan_rules(rules, env, options, now, on_step, None)
 }
 
 /// Measures one rule as a plan would, for a list that found the rules that
@@ -283,217 +340,6 @@ pub fn measure_rule(
         .into_iter()
         .find(|group| group.rule_id == id)
         .ok_or_else(|| Error::UnknownRule(id.to_string()))
-}
-
-/// The planner. With `only`, that one rule is measured, every rule before
-/// it is found without measuring and the plan ends with it.
-fn plan_rules(
-    rules: &[Rule],
-    env: &Env,
-    options: &Options,
-    now: SystemTime,
-    on_rule: &mut dyn FnMut(&Rule),
-    only: Option<&str>,
-) -> Result<Plan> {
-    let asked = options
-        .include
-        .iter()
-        .chain(&options.skip)
-        .map(String::as_str);
-    for id in asked.chain(only) {
-        if !rules.iter().any(|r| r.id == id) {
-            return Err(Error::UnknownRule(id.to_string()));
-        }
-    }
-
-    let guard = Guard::new(env);
-    let mut plan = Plan {
-        total_bytes: 0,
-        item_count: 0,
-        groups: Vec::with_capacity(rules.len()),
-        skipped: Vec::new(),
-    };
-    // Real paths already claimed, so overlapping rules never count space twice.
-    let mut claimed: Vec<PathBuf> = Vec::new();
-
-    for rule in rules {
-        let invalid = |why: String| Error::InvalidRules(format!("rule `{}`: {why}", rule.id));
-        let excludes = rule
-            .exclude
-            .iter()
-            .map(|p| Pattern::parse(p).map_err(invalid))
-            .collect::<Result<Vec<_>>>()?;
-        let selected = !options.skip.contains(&rule.id)
-            && (rule.default || options.include.contains(&rule.id));
-        let look = match only {
-            Some(id) if rule.id == id => Unselected::Measure,
-            Some(_) => Unselected::Find,
-            None if selected => Unselected::Measure,
-            None => options.unselected,
-        };
-        let mut group = Group {
-            rule_id: rule.id.clone(),
-            name: rule.name.clone(),
-            description: rule.description.clone(),
-            category: rule.category,
-            recovery: rule.recovery,
-            selected,
-            measured: look == Unselected::Measure,
-            bytes: 0,
-            file_count: 0,
-            items: Vec::new(),
-            unreadable: Vec::new(),
-            own_cleanup: rule.own_cleanup.clone(),
-        };
-        let max_age = Duration::from_secs(u64::from(rule.min_age_days) * 86_400);
-        if look == Unselected::Skip {
-            log::debug!("clean: rule {} is off and was not scanned", rule.id);
-            plan.groups.push(group);
-            continue;
-        }
-        log::debug!(
-            "clean: rule {} ({}) looks in {}",
-            rule.id,
-            match look {
-                Unselected::Measure if selected => "on",
-                Unselected::Measure if only.is_some() => "off, measured on its own",
-                Unselected::Measure => "off, listed only",
-                _ if selected => "on, found without measuring",
-                _ => "off, found without measuring",
-            },
-            rule.paths.join(", ")
-        );
-        on_rule(rule);
-
-        for text in &rule.paths {
-            let pattern = Pattern::parse(text).map_err(invalid)?;
-            let resolved = pattern.resolve(env);
-            group.unreadable.extend(resolved.unreadable);
-            for candidate in resolved.paths {
-                if excludes.iter().any(|e| e.matches(env, &candidate)) {
-                    log::debug!(
-                        "clean: {} left out by rule {}'s own exclusions",
-                        candidate.display(),
-                        rule.id
-                    );
-                    continue;
-                }
-                let mut skip = |reason: &str| {
-                    log::debug!("clean: {} skipped: {reason}", candidate.display());
-                    plan.skipped.push(Skipped {
-                        rule_id: rule.id.clone(),
-                        path: candidate.clone(),
-                        reason: reason.to_string(),
-                    });
-                };
-
-                let Ok(meta) = candidate.symlink_metadata() else {
-                    continue; // vanished since it was listed
-                };
-                if meta.file_type().is_symlink() {
-                    skip("is a symbolic link");
-                    continue;
-                }
-                // Judge the item by where it really lives, in case a folder
-                // above it is a link pointing somewhere else.
-                let real = candidate
-                    .parent()
-                    .and_then(|parent| real_path(parent).ok())
-                    .zip(candidate.file_name())
-                    .map(|(parent, name)| parent.join(name));
-                let Some(real) = real else {
-                    skip("its location could not be verified");
-                    continue;
-                };
-                if let Err(reason) = guard.check(&real) {
-                    skip(reason);
-                    continue;
-                }
-                if let Some(reason) = env.kept(&real) {
-                    skip(reason);
-                    continue;
-                }
-                if claimed
-                    .iter()
-                    .any(|c| real.starts_with(c) || c.starts_with(&real))
-                {
-                    log::debug!(
-                        "clean: {} already counted by an earlier rule",
-                        real.display()
-                    );
-                    continue;
-                }
-
-                // Claimed all the same, so a later rule takes nothing an
-                // unmeasured one found: the plan's selected part comes out as
-                // it would with every rule measured.
-                if !group.measured {
-                    log::debug!(
-                        "clean: {} found by rule {}, not measured",
-                        real.display(),
-                        rule.id
-                    );
-                    group.items.push(Item {
-                        path: real.clone(),
-                        bytes: 0,
-                        is_dir: meta.is_dir(),
-                        file_count: 0,
-                    });
-                    claimed.push(real);
-                    continue;
-                }
-
-                let measured = measure(&real);
-                let age = measured
-                    .newest
-                    .and_then(|newest| now.duration_since(newest).ok());
-                if rule.min_age_days > 0 && !age.is_some_and(|age| age >= max_age) {
-                    log::debug!(
-                        "clean: {} left: changed in the last {} days",
-                        real.display(),
-                        rule.min_age_days
-                    );
-                    continue;
-                }
-                let idle = Duration::from_secs(u64::from(rule.idle_minutes) * 60);
-                if rule.idle_minutes > 0 && !age.is_some_and(|age| age >= idle) {
-                    skip("changed moments ago, so its app is probably running");
-                    continue;
-                }
-
-                log::debug!(
-                    "clean: {} matched rule {}, {} bytes",
-                    real.display(),
-                    rule.id,
-                    measured.bytes
-                );
-                group.bytes += measured.bytes;
-                group.file_count += measured.file_count;
-                group.items.push(Item {
-                    path: real.clone(),
-                    bytes: measured.bytes,
-                    is_dir: meta.is_dir(),
-                    file_count: measured.file_count,
-                });
-                claimed.push(real);
-            }
-        }
-
-        group
-            .items
-            .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
-        if group.selected && group.measured {
-            plan.total_bytes += group.bytes;
-            plan.item_count += group.items.len() as u64;
-        }
-        let last = only == Some(rule.id.as_str());
-        plan.groups.push(group);
-        if last {
-            break;
-        }
-    }
-
-    Ok(plan)
 }
 
 #[cfg(test)]

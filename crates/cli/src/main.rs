@@ -194,7 +194,9 @@ enum Command {
         /// Number of largest files to list.
         #[arg(long, default_value_t = 10)]
         top_files: usize,
-        /// Scan again, even when a result from the last 10 minutes is saved.
+        /// Count everything again: no saved result from the last 10 minutes,
+        /// and no quick rescan of only the folders that changed since the
+        /// last full count.
         #[arg(long)]
         fresh: bool,
     },
@@ -662,8 +664,9 @@ fn run_command(mode: Mode, command: Command) -> Result<()> {
             let root = path.unwrap_or_else(|| PathBuf::from("."));
             let options = analyze::Options { top_files };
             let now = SystemTime::now();
-            // A saved result from the last few minutes answers at once, and
-            // says how old it is. A machine with no home folder has nowhere
+            // A saved result from the last few minutes answers at once, and a
+            // repeat within a day reads again only the folders that changed
+            // (see `analyze::scan_or_saved`). A machine with no home folder has nowhere
             // to keep one, nor to resolve the rules against: it gets a scan,
             // and the sizes without the marks.
             let scanned = match Env::from_system() {
@@ -677,15 +680,15 @@ fn run_command(mode: Mode, command: Command) -> Result<()> {
                     report: analyze::scan(&root, &options)?,
                     from_saved: false,
                     scanned_unix: now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+                    rescan: None,
                 },
             };
-            let age = scanned.from_saved.then(|| {
-                let made = UNIX_EPOCH + Duration::from_secs(scanned.scanned_unix);
-                now.duration_since(made).unwrap_or_default()
-            });
+            // A saved result says how old it is; a quick rescan, what it read
+            // again and what the rest is from.
+            let made = plain::analyze::Made::of(&scanned, now);
             // JSON consumers get every entry; --limit only trims the text view.
             emit(mode, &scanned, || {
-                plain::analyze::render(&scanned.report, limit, age, Style::detect())
+                plain::analyze::render(&scanned.report, limit, made, Style::detect())
             })
         }
         Command::Clean(args) => run_clean(mode, args),
@@ -1687,12 +1690,21 @@ fn scan_projects(
 ) -> Result<purge::Plan> {
     let narrate = !mode.json && std::io::stderr().is_terminal();
     let mut last = Instant::now();
-    let plan = purge::plan_with_progress(roots, env, options, SystemTime::now(), &mut |dir| {
+    let plan = purge::plan_with_steps(roots, env, options, SystemTime::now(), &mut |step| {
         // A scan visits thousands of folders; naming each would only flicker.
         if narrate && last.elapsed().as_millis() >= 80 {
             last = Instant::now();
-            let shown = plain::squeeze(&plain::tilde(dir, env.home()), 60);
-            eprint!("\r\x1b[2K  Scanning {shown}…");
+            match step {
+                purge::Step::Searching(dir) => {
+                    let shown = plain::squeeze(&plain::tilde(dir, env.home()), 60);
+                    eprint!("\r\x1b[2K  Scanning {shown}…");
+                }
+                purge::Step::Measuring { folders, files } => eprint!(
+                    "\r\x1b[2K  Measuring {}: {} read…",
+                    plain::plural(folders as u64, "build folder", "build folders"),
+                    plain::plural(files, "file", "files")
+                ),
+            }
         }
     });
     if narrate {
@@ -1710,9 +1722,15 @@ fn scan(
     options: &clean::Options,
 ) -> Result<clean::Plan> {
     let narrate = !mode.json && std::io::stderr().is_terminal();
-    let plan = clean::plan_with_progress(rules, env, options, SystemTime::now(), &mut |rule| {
+    let plan = clean::plan_with_steps(rules, env, options, SystemTime::now(), &mut |step| {
         if narrate {
-            eprint!("\r\x1b[2K  Scanning {}…", rule.name);
+            match step {
+                clean::Step::Rule(rule) => eprint!("\r\x1b[2K  Scanning {}…", rule.name),
+                clean::Step::Measuring { items } => eprint!(
+                    "\r\x1b[2K  Measuring {}…",
+                    plain::plural(items as u64, "item", "items")
+                ),
+            }
         }
     });
     if narrate {

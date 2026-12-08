@@ -16,6 +16,7 @@ pub mod update;
 use std::fmt::Write;
 use std::io::IsTerminal;
 use std::path::Path;
+use std::time::Duration;
 
 use deskit_core::format;
 
@@ -346,6 +347,17 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
         }
     }
     lines
+}
+
+/// A length of time in its largest sensible unit: `7 days`, `3 hours`.
+pub fn span(d: Duration) -> String {
+    let secs = d.as_secs();
+    match secs {
+        0..60 => "under a minute".to_string(),
+        60..3_600 => plural(secs / 60, "minute", "minutes"),
+        3_600..86_400 => plural(secs / 3_600, "hour", "hours"),
+        _ => plural(secs / 86_400, "day", "days"),
+    }
 }
 
 pub fn plural(n: u64, one: &str, many: &str) -> String {

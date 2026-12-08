@@ -54,7 +54,7 @@ Without `--json` or `--plain`, some commands open a full-screen view when run in
 
 `dkit status --json --watch` prints one JSON object per line, each with the same fields as `dkit status --json`, every 2 seconds unless `--interval` says otherwise. Always give it `--count`: without one it runs until it is stopped, and you would wait on it for good. `--watch` needs `--json`.
 
-`dkit status --json` leaves out what the system does not report: `battery` is `null` on a machine without one (and on Windows for now), `disk_io`, `cpu.load_average` and `cpu.time` can be `null`, and `temperatures`, `gpus`, `fans` and `cpu.kinds` can be empty (`fans` always is on macOS). Say the reading is not available; never report it as zero. These are readings, so pass them on as they are and do not grade the machine's health from them. Sensor names in `temperatures` are the system's own.
+`dkit status --json` leaves out what the system does not report: `battery` is `null` on a machine without one (and on Windows for now), `disk_io`, `cpu.load_average` and `cpu.time` can be `null` (`cpu.time` always is in a single `dkit status --json` on macOS, where measuring it takes a second; `--watch` has it once its first one-second measurement is in), and `temperatures`, `gpus`, `fans` and `cpu.kinds` can be empty (`fans` always is on macOS). Say the reading is not available; never report it as zero. These are readings, so pass them on as they are and do not grade the machine's health from them. Sensor names in `temperatures` are the system's own.
 
 `dkit analyze --json` marks an entry that a cleanup command covers with `covered_by`: `command` is `clean` or `purge`, `id` is the rule or kind, and `on_by_default` is `false` for a cleanup rule that only runs when named. A mark is a pointer, not a result. It does not mean the entry would be removed: follow it with the matching preview and go by what that lists.
 
@@ -63,7 +63,7 @@ Without `--json` or `--plain`, some commands open a full-screen view when run in
 
 An entry with no mark is not covered. Do not remove it yourself.
 
-`dkit analyze --json` may answer from a saved result up to 10 minutes old: then `from_saved` is `true` and `scanned_unix` says when it was counted. Clean, purge, installers, uninstall, undo and release drop saved results by themselves. If files were changed some other way since, add `--fresh`.
+`dkit analyze --json` may answer from a saved result up to 10 minutes old: then `from_saved` is `true` and `scanned_unix` says when it was counted. Asked again within 24 hours of the folder's last full count, it may be a quick rescan instead: it reads again only the folders that changed, and has a `rescan` object (`folders_read`, `folders_reused`, `full_scan_unix`). A quick rescan can miss a file that only grew or shrank in place, such as a log or a disk image being written; when you report its sizes, say they come partly from the full count, and use `--fresh` when exact sizes of such files matter. Clean, purge, installers, uninstall, undo and release drop saved results by themselves. If files were changed some other way since, add `--fresh`.
 
 `dkit doctor` reports and fixes nothing. Each check has a `state`: `ok`, `note` or `unknown`. Pass a `note` on with its `advice` and let the person act on it; do not carry the advice out yourself, for example by deleting a startup item's file. `unknown` means the check could not be made, not that something is wrong. On Linux and Windows only the disk space check exists.
 

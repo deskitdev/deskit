@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::{Covered, File, real_root};
 use crate::Result;
-use crate::fsutil::{Folder as Walked, LinkSet, disk_size, first_sighting, threads, walk};
+use crate::fsutil::{Folder as Walked, Item, LinkSet, Reader, Way, first_sighting, threads, walk};
 
 /// How many of the largest files are remembered for the whole scan. More than
 /// any one screen shows, so that folders further down have their own list.
@@ -52,44 +52,36 @@ pub struct Listing {
 /// Reads what is directly inside `dir`. One read of one folder, so it is fast
 /// however much lies below.
 pub fn list(dir: &Path) -> Result<Listing> {
+    list_by(dir, Way::Best)
+}
+
+fn list_by(dir: &Path, way: Way) -> Result<Listing> {
     let path = real_root(dir)?;
-    let entries = std::fs::read_dir(&path)
-        .map_err(|e| crate::Error::io(format!("cannot read {}", path.display()), e))?;
     let mut rows = Vec::new();
     let mut unreadable = 0;
-    for entry in entries {
-        // Neither call follows a symbolic link, so a link to a folder is
-        // listed as the link it is.
-        let Ok(entry) = entry else {
-            unreadable += 1;
-            continue;
-        };
-        let Ok(kind) = entry.file_type() else {
-            unreadable += 1;
-            continue;
-        };
-        let is_dir = kind.is_dir();
-        let bytes = if is_dir {
-            0
-        } else {
-            match entry.metadata() {
-                Ok(meta) => disk_size(&meta),
-                Err(_) => {
+    // A link to a folder is listed as the link it is: the reader never
+    // follows one.
+    Reader::new(way)
+        .read(&path, |item| {
+            let (name, bytes, is_dir) = match item {
+                Item::Folder(name) => (name, 0, true),
+                Item::Other(name, Some(facts)) => (name, facts.disk_size, false),
+                Item::Other(_, None) | Item::Unreadable => {
                     unreadable += 1;
-                    continue;
+                    return;
                 }
-            }
-        };
-        rows.push(Row {
-            name: entry.file_name().to_string_lossy().into_owned(),
-            path: entry.path(),
-            bytes,
-            is_dir,
-            file_count: u64::from(!is_dir),
-            counting: is_dir,
-            covered_by: None,
-        });
-    }
+            };
+            rows.push(Row {
+                name: name.text(),
+                path: name.path(),
+                bytes,
+                is_dir,
+                file_count: u64::from(!is_dir),
+                counting: is_dir,
+                covered_by: None,
+            });
+        })
+        .map_err(|e| crate::Error::io(format!("cannot read {}", path.display()), e))?;
     sort(&mut rows);
     Ok(Listing {
         path,
@@ -168,6 +160,7 @@ impl Tree {
 #[derive(Debug)]
 pub struct Live {
     root: PathBuf,
+    way: Way,
     tree: Mutex<Tree>,
     files: AtomicU64,
     /// The smallest of the largest files kept, once [`LARGEST_KEPT`] are:
@@ -180,9 +173,14 @@ pub struct Live {
 impl Live {
     /// Prepares a scan of `root`. Nothing is read until [`run`](Live::run).
     pub fn new(root: &Path) -> Result<Self> {
+        Self::new_by(root, Way::Best)
+    }
+
+    fn new_by(root: &Path, way: Way) -> Result<Self> {
         let root = real_root(root)?;
         Ok(Self {
             root,
+            way,
             tree: Mutex::new(Tree {
                 nodes: vec![Node {
                     pending: 1,
@@ -253,51 +251,43 @@ impl Live {
                 tag: 0u32,
             },
             &|| self.was_stopped(),
-            || (),
-            |_, folder, next| self.read(folder, next, &seen),
+            || Reader::new(self.way),
+            |reader, folder, next| self.read(reader, folder, next, &seen),
         );
     }
 
     /// Reads one folder, then adds what it holds directly to it and to every
     /// folder above, in one turn of the lock.
-    fn read(&self, folder: Walked<u32>, next: &mut Vec<Walked<u32>>, seen: &Mutex<LinkSet>) {
+    fn read(
+        &self,
+        reader: &mut Reader,
+        folder: Walked<u32>,
+        next: &mut Vec<Walked<u32>>,
+        seen: &Mutex<LinkSet>,
+    ) {
         let id = folder.tag;
         let mut inside: Vec<(OsString, PathBuf)> = Vec::new();
         let (mut bytes, mut files, mut unreadable) = (0u64, 0u64, 0u64);
         let mut large: Vec<(u64, PathBuf)> = Vec::new();
-        match std::fs::read_dir(&folder.path) {
-            Err(_) => unreadable += 1,
-            Ok(entries) => {
-                let floor = self.floor.load(Ordering::Relaxed);
-                for entry in entries {
-                    let Ok(entry) = entry else {
-                        unreadable += 1;
-                        continue;
-                    };
-                    let Ok(kind) = entry.file_type() else {
-                        unreadable += 1;
-                        continue;
-                    };
-                    if kind.is_dir() {
-                        inside.push((entry.file_name(), entry.path()));
-                        continue;
-                    }
-                    let Ok(meta) = entry.metadata() else {
-                        unreadable += 1;
-                        continue;
-                    };
-                    files += 1;
-                    let size = if first_sighting(&meta, seen) {
-                        disk_size(&meta)
-                    } else {
-                        0
-                    };
-                    bytes += size;
-                    if size > floor || floor == 0 {
-                        large.push((size, entry.path()));
-                    }
+        let floor = self.floor.load(Ordering::Relaxed);
+        let read = reader.read(&folder.path, |item| match item {
+            Item::Folder(name) => inside.push((name.to_os_string(), name.path())),
+            Item::Other(name, Some(facts)) => {
+                files += 1;
+                let size = if first_sighting(&facts, seen) {
+                    facts.disk_size
+                } else {
+                    0
+                };
+                bytes += size;
+                if size > floor || floor == 0 {
+                    large.push((size, name.path()));
                 }
             }
+            Item::Other(_, None) | Item::Unreadable => unreadable += 1,
+        });
+        if read.is_err() {
+            unreadable += 1;
         }
         self.files.fetch_add(files, Ordering::Relaxed);
 
@@ -604,6 +594,35 @@ mod tests {
         assert_eq!(folder.dir_count, 1);
         let escape = folder.rows.iter().find(|row| row.name == "escape").unwrap();
         assert!(!escape.is_dir && !escape.counting);
+    }
+
+    /// Read the bulk way or with `std` alone, the explorer shows the same
+    /// listing and the same sizes in every folder of a tree holding each
+    /// kind of entry. No file is linked from two folders here: which folder
+    /// it counts in would depend on the threads, either way.
+    #[test]
+    fn the_explorer_shows_the_same_each_way() {
+        use crate::fsutil::test_tree::{FOLDERS, Tree};
+
+        let tree = Tree::new(false);
+        let shown = |way| {
+            let live = Live::new_by(&tree.root, way).unwrap();
+            live.run();
+            let mut out: Vec<String> = FOLDERS
+                .iter()
+                .map(|folder| match list_by(&tree.root.join(folder), way) {
+                    Ok(listing) => format!("{folder}: {:?}", live.folder(&listing)),
+                    Err(e) => format!("{folder}: {e}"),
+                })
+                .collect();
+            let (largest, exact) = live.largest(live.root(), 10);
+            let largest: Vec<_> = largest.iter().map(|f| (&f.path, f.bytes)).collect();
+            out.push(format!("{largest:?} {exact} {}", live.files_seen()));
+            out
+        };
+        let best = shown(Way::Best);
+        assert_eq!(best, shown(Way::Std));
+        assert!(best[0].contains("rows: ["), "{}", best[0]);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow, bail};
 use deskit_core::held::{
@@ -142,8 +142,10 @@ const TOOLS: &[Tool] = &[
                       and the busiest processes right now. Read-only. `battery`, `disk_io`, \
                       `cpu.load_average` and `cpu.time` are null, and `temperatures`, `gpus`, \
                       `fans` and `cpu.kinds` are empty, when the system does not report them: \
-                      say the reading is not available, never that it is zero. They are \
-                      readings, not a verdict on the machine's health.",
+                      say the reading is not available, never that it is zero. On macOS \
+                      `cpu.time` is always null here: measuring it takes a second, which this \
+                      single reading does not wait for (`dkit status` in a terminal shows it). \
+                      They are readings, not a verdict on the machine's health.",
         properties: r#"{"top":{"type":"integer","minimum":0,"maximum":50,
             "description":"How many processes to list. Default 5."}}"#,
         required: &[],
@@ -174,9 +176,14 @@ const TOOLS: &[Tool] = &[
                       rule in `include` when on_by_default is false) or purge_preview on the \
                       folder that holds the project, and go by what the preview lists. A \
                       result may be a saved one up to 10 minutes old: `from_saved` says so and \
-                      `scanned_unix` says when it was made. Saved results are dropped whenever \
-                      files are cleaned, purged, uninstalled, undone or released. Pass \
-                      fresh: true to measure again.",
+                      `scanned_unix` says when it was made. Within 24 hours of the folder's \
+                      last full count, a repeat may be a quick rescan: only the folders that \
+                      changed since are read again and the rest is taken from that count. \
+                      `rescan` is then present (`folders_read`, `folders_reused`, \
+                      `full_scan_unix`), and a file that only grew or shrank in place may be \
+                      missed; say so when exact sizes matter. Saved results are dropped \
+                      whenever files are cleaned, purged, uninstalled, undone or released. Pass \
+                      fresh: true to count everything again.",
         properties: r#"{"path":{"type":"string",
             "description":"Folder to measure: a full path, or one starting with ~/."},
             "limit":{"type":"integer","minimum":1,"maximum":200,
@@ -184,7 +191,7 @@ const TOOLS: &[Tool] = &[
             "top_files":{"type":"integer","minimum":0,"maximum":100,
             "description":"How many of the largest files to return. Default 10."},
             "fresh":{"type":"boolean",
-            "description":"Measure again even when a result from the last 10 minutes is saved. Default false."}}"#,
+            "description":"Count everything again: no saved result and no quick rescan. Default false."}}"#,
         required: &["path"],
         changes_files: false,
     },
@@ -581,7 +588,8 @@ fn analyze_folder(args: &Args, env: &Env) -> Result<Value> {
     let top_files = args.number("top_files")?.unwrap_or(10) as usize;
     let fresh = args.flag("fresh")?;
     let options = analyze::Options { top_files };
-    let mut scanned = analyze::scan_or_saved(env, &path, &options, fresh, SystemTime::now())?;
+    let now = SystemTime::now();
+    let mut scanned = analyze::scan_or_saved(env, &path, &options, fresh, now)?;
     // Marked every time, a saved report too: the rules may have changed.
     analyze::Marker::new(env).mark(&mut scanned.report);
     let omitted = scanned.report.entries.len().saturating_sub(limit);
@@ -591,7 +599,28 @@ fn analyze_folder(args: &Args, env: &Env) -> Result<Value> {
         entries.truncate(limit);
     }
     value["entries_omitted"] = json!(omitted);
+    if let Some(rescan) = &scanned.rescan {
+        value["rescan_note"] = json!(rescan_note(rescan, now));
+    }
     Ok(value)
+}
+
+/// What a quick rescan read and what it may miss, for the assistant to pass
+/// on. The scanned folder is always read; like `dir_count`, the counts here
+/// are of the folders inside it.
+fn rescan_note(rescan: &analyze::Rescan, now: SystemTime) -> String {
+    let full = UNIX_EPOCH + Duration::from_secs(rescan.full_scan_unix);
+    let age = now.duration_since(full).unwrap_or_default();
+    let read = rescan.folders_read.saturating_sub(1);
+    let of = (rescan.folders_reused + rescan.folders_read).saturating_sub(1);
+    format!(
+        "A quick rescan: {} of {} were read again, and the rest taken from the full count \
+         {} ago. A file that only grew or shrank in place may be missed. Call again with \
+         fresh: true to count everything.",
+        crate::plain::count(read),
+        crate::plain::plural(of, "folder", "folders"),
+        crate::plain::span(age)
+    )
 }
 
 fn clean_preview(
@@ -609,8 +638,14 @@ fn clean_preview(
         unselected: clean::Unselected::Find,
     };
     let notes = clean::notes::start(env);
-    let plan = clean::plan_with_progress(&rules, env, &options, SystemTime::now(), &mut |rule| {
-        progress(&format!("Scanning {}", rule.name));
+    let plan = clean::plan_with_steps(&rules, env, &options, SystemTime::now(), &mut |step| {
+        progress(&match step {
+            clean::Step::Rule(rule) => format!("Scanning {}", rule.name),
+            clean::Step::Measuring { items } => format!(
+                "Measuring {}",
+                crate::plain::plural(items as u64, "item", "items")
+            ),
+        });
     })?;
     let notes = notes.wait(NOTES_WAIT);
     let also: Vec<Value> = notes
@@ -734,11 +769,18 @@ fn purge_preview(
     };
     let mut last = Instant::now();
     let mut first = true;
-    let plan = purge::plan_with_progress(&roots, env, &options, SystemTime::now(), &mut |dir| {
+    let plan = purge::plan_with_steps(&roots, env, &options, SystemTime::now(), &mut |step| {
         // Thousands of folders go by; one note a second says enough.
         if first || last.elapsed() >= Duration::from_secs(1) {
             (first, last) = (false, Instant::now());
-            progress(&format!("Looking in {}", dir.display()));
+            progress(&match step {
+                purge::Step::Searching(dir) => format!("Looking in {}", dir.display()),
+                purge::Step::Measuring { folders, files } => format!(
+                    "Measuring {}: {} read",
+                    crate::plain::plural(folders as u64, "build folder", "build folders"),
+                    crate::plain::plural(files, "file", "files")
+                ),
+            });
         }
     })?;
 

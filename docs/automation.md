@@ -382,7 +382,7 @@ With more than one app named, the preview has a different shape: the same object
 ```
 
 - `battery` is `null` on a machine with no battery, and on Windows for now. `disk_io` and a disk's `io` are `null` when the system gives no counters. `temperatures` is empty when the machine reports no sensors.
-- `cpu.load_average` is `null` on Windows. `cpu.time` is `null` where the system does not give it (Windows) and on macOS until its first one-second measurement is in. `cpu.kinds` is empty on a machine with one kind of core; a kind's `core_indexes` point into `per_core_percent`, and are empty, with `usage_percent` `null`, when the system does not say which cores are which.
+- `cpu.load_average` is `null` on Windows. `cpu.time` is `null` where the system does not give it (Windows), in the one-off `dkit status --json` on macOS, and with `--watch` on macOS until its first one-second measurement is in. On macOS, use `--watch` for the time split: measuring it takes a second, which the one-off report does not wait for. `cpu.kinds` is empty on a machine with one kind of core; a kind's `core_indexes` point into `per_core_percent`, and are empty, with `usage_percent` `null`, when the system does not say which cores are which.
 - `gpus` and `fans` are empty when the system reports none. `fans` is always empty on macOS and Windows. Any field of a GPU can be `null`.
 - **A missing reading is `null` or absent, never `0`.** Do not turn `null` into zero, and do not report it as a fault: it means the system did not say.
 - `state` is `charging`, `discharging`, `full`, `not_charging` or `unknown`. The two times are the system's own estimates and are often `null`.
@@ -405,7 +405,13 @@ dkit status --json --watch | while read -r line; do ...; done
 
 `dkit doctor --json` has `checked_unix`, `checks` and `limits`. Each check has `id`, `title`, `state` (`ok`, `note` or `unknown`), `summary`, `items` and `advice`. The exit code is `0` whatever the checks say. See [Doctor](commands/doctor.md#output).
 
-`dkit analyze --json` has `root`, `total_bytes`, `file_count`, `dir_count`, `unreadable` (how many entries could not be read), `entries`, `largest_files`, `from_saved` and `scanned_unix`. `from_saved` is `true` when the report is one saved by an earlier `dkit analyze` of the same folder, less than 10 minutes old and with nothing directly inside the folder changed since; `scanned_unix` is when the count it comes from started, in seconds since 1970. Add `--fresh` to count again whatever is saved, for instance after changing files yourself. Commands that remove or put back files forget every saved result first. See [Disk analyzer](commands/analyze.md#a-saved-result). `entries` are the direct children of `root`, largest first. Each has `name`, `path`, `bytes`, `is_dir` and `file_count`, and one that a cleanup command covers also has `covered_by`:
+`dkit analyze --json` has `root`, `total_bytes`, `file_count`, `dir_count`, `unreadable` (how many entries could not be read), `entries`, `largest_files`, `from_saved` and `scanned_unix`. `from_saved` is `true` when the report is one saved by an earlier `dkit analyze` of the same folder, less than 10 minutes old and with nothing directly inside the folder changed since; `scanned_unix` is when the count it comes from started, in seconds since 1970. Within 24 hours of the folder's last full count, a report may instead be a quick rescan, which read again only the folders that changed and took the rest from that count; it then has `rescan`, and `from_saved` is `false` (or `true` when it is that quick rescan's report, saved and asked for again within 10 minutes):
+
+```json
+"rescan": { "full_scan_unix": 1796712000, "folders_reused": 183270, "folders_read": 1205 }
+```
+
+`full_scan_unix` is when the full count the rest is from started; `folders_read` counts the folders read again, `root` itself among them, and `folders_reused` those taken from the full count, so the two add up to one more than `dir_count`. A file that only grew or shrank in place may be missed by a quick rescan: see [what it can miss](commands/analyze.md#a-quick-rescan). A full count has no `rescan` field. Add `--fresh` to count everything, whatever is saved, for instance after changing files yourself or when exact sizes of files that change in place matter. Commands that remove or put back files forget every saved result and tree first. See [Disk analyzer](commands/analyze.md#asking-again). `entries` are the direct children of `root`, largest first. Each has `name`, `path`, `bytes`, `is_dir` and `file_count`, and one that a cleanup command covers also has `covered_by`:
 
 ```json
 { "name": "node_modules", "path": "/Users/sam/code/shop/node_modules", "bytes": 4294967296, "is_dir": true, "file_count": 48211,
