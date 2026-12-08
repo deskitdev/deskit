@@ -3,9 +3,12 @@
 use std::collections::HashSet;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
-use jwalk::{Parallelism, WalkDir};
+mod walk;
+
+pub(crate) use walk::{Folder, threads, walk};
 
 /// Identifies files already counted, so extra hard links add nothing.
 pub(crate) type LinkSet = HashSet<(u64, u64)>;
@@ -24,14 +27,20 @@ pub(crate) fn disk_size(meta: &Metadata) -> u64 {
 }
 
 /// Returns false when this file is another hard link to one already counted.
+/// The threads of a walk share one set, locked only for a file with more
+/// than one link, which is rare.
 #[cfg(unix)]
-pub(crate) fn first_sighting(meta: &Metadata, seen: &mut LinkSet) -> bool {
+pub(crate) fn first_sighting(meta: &Metadata, seen: &Mutex<LinkSet>) -> bool {
     use std::os::unix::fs::MetadataExt;
-    meta.nlink() <= 1 || seen.insert((meta.dev(), meta.ino()))
+    meta.nlink() <= 1
+        || seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-pub(crate) fn first_sighting(_meta: &Metadata, _seen: &mut LinkSet) -> bool {
+pub(crate) fn first_sighting(_meta: &Metadata, _seen: &Mutex<LinkSet>) -> bool {
     true
 }
 
@@ -58,17 +67,16 @@ pub(crate) struct Measured {
 /// Measures a file, or a folder with everything in it. Symlinks are counted
 /// as the link itself and never followed.
 pub(crate) fn measure(path: &Path) -> Measured {
-    measure_in(path, None)
+    measure_in(path, threads())
 }
 
 /// Like [`measure`], on the calling thread alone. For work that runs beside
-/// a plan: it then takes none of the shared pool's threads, which the plan's
-/// own walks need, and which jwalk gives up waiting for after a second.
+/// a plan's own walks, so the two do not compete for the disk.
 pub(crate) fn measure_alone(path: &Path) -> Measured {
-    measure_in(path, Some(Parallelism::Serial))
+    measure_in(path, 1)
 }
 
-fn measure_in(path: &Path, parallelism: Option<Parallelism>) -> Measured {
+fn measure_in(path: &Path, threads: usize) -> Measured {
     let mut out = Measured::default();
     let Ok(meta) = path.symlink_metadata() else {
         out.unreadable = 1;
@@ -81,33 +89,55 @@ fn measure_in(path: &Path, parallelism: Option<Parallelism>) -> Measured {
         return out;
     }
 
-    let mut seen = LinkSet::new();
-    let mut walker = WalkDir::new(path)
-        .skip_hidden(false)
-        .follow_links(false)
-        .sort(false);
-    if let Some(parallelism) = parallelism {
-        walker = walker.parallelism(parallelism);
-    }
-    for item in walker {
-        let Ok(item) = item else {
-            out.unreadable += 1;
-            continue;
-        };
-        if item.file_type.is_dir() {
-            continue;
-        }
-        let Ok(meta) = item.metadata() else {
-            out.unreadable += 1;
-            continue;
-        };
-        out.file_count += 1;
-        if let Ok(modified) = meta.modified() {
-            out.newest = out.newest.max(Some(modified));
-        }
-        if first_sighting(&meta, &mut seen) {
-            out.bytes += disk_size(&meta);
-        }
+    let seen = Mutex::new(LinkSet::new());
+    let parts = walk(
+        threads,
+        Folder {
+            path: path.to_path_buf(),
+            tag: (),
+        },
+        &|| false,
+        Measured::default,
+        |out, folder, next| {
+            let Ok(entries) = std::fs::read_dir(&folder.path) else {
+                out.unreadable += 1;
+                return;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    out.unreadable += 1;
+                    continue;
+                };
+                let Ok(kind) = entry.file_type() else {
+                    out.unreadable += 1;
+                    continue;
+                };
+                if kind.is_dir() {
+                    next.push(Folder {
+                        path: entry.path(),
+                        tag: (),
+                    });
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else {
+                    out.unreadable += 1;
+                    continue;
+                };
+                out.file_count += 1;
+                if let Ok(modified) = meta.modified() {
+                    out.newest = out.newest.max(Some(modified));
+                }
+                if first_sighting(&meta, &seen) {
+                    out.bytes += disk_size(&meta);
+                }
+            }
+        },
+    );
+    for part in parts {
+        out.bytes += part.bytes;
+        out.file_count += part.file_count;
+        out.unreadable += part.unreadable;
+        out.newest = out.newest.max(part.newest);
     }
     // A folder's own timestamp only says when something was last added or
     // removed, so it is the fallback, not part of the answer.

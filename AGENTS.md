@@ -80,7 +80,9 @@ crates/core          deskit-core: all logic. No UI, no printing.
     │   ├── live.rs      Live: a scan readable while it runs, for the explorer
     │   ├── marks.rs     Marker: which entries a cleanup rule or purge kind covers
     │   └── saved.rs     scan_or_saved(): the last result for a folder, used for 10 minutes while its top is unchanged; forgotten by every move, undo and release
-    ├── fsutil.rs    size measuring shared by analyze, clean and purge
+    ├── fsutil/      size measuring shared by analyze, clean and purge
+    │   ├── mod.rs       measure(): a file or folder's size, files and newest change
+    │   └── walk.rs      walk(): the one folder walker, on a few threads, in no order; nothing held but the folders still to read
     ├── held/        shared by every command that removes files
     │   ├── mod.rs       the checked move, hold policy, undo
     │   ├── store.rs     held runs, history, release

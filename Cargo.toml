@@ -17,7 +17,6 @@ deskit-core = { path = "crates/core", version = "0.1.0-alpha.7" }
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 clap_complete = "4.6"
-jwalk = "0.9"
 log = "0.4"
 ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }

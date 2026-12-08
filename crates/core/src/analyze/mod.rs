@@ -1,13 +1,11 @@
 //! Disk usage analysis. Read-only: nothing in this module modifies the filesystem.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::ffi::OsString;
-use std::fs::Metadata;
+use std::collections::BinaryHeap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use jwalk::{Parallelism, WalkDirGeneric};
 use serde::{Deserialize, Serialize};
 
 mod live;
@@ -27,7 +25,7 @@ pub fn forget_saved(env: &crate::Env) {
 }
 pub use saved::{KEPT_FOR, Scanned, saved_file, scan_or_saved};
 
-use crate::fsutil::{disk_size, first_sighting};
+use crate::fsutil::{Folder as Walked, LinkSet, disk_size, first_sighting, threads, walk};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
@@ -104,14 +102,6 @@ impl Progress {
     }
 }
 
-/// How many threads read folders at once. A scan of a whole home folder with
-/// every core busy leaves the machine hard to use, and past a handful of
-/// threads the disk, not the processor, sets the pace.
-pub(crate) fn threads() -> usize {
-    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-    (cores / 2).clamp(1, 6)
-}
-
 /// Checks that `root` is a folder that can be scanned and returns its real path.
 pub(crate) fn real_root(root: &Path) -> Result<PathBuf> {
     let real = crate::env::real_path(root).map_err(|e| match e.kind() {
@@ -133,12 +123,91 @@ pub fn scan(root: &Path, options: &Options) -> Result<Report> {
 /// after [`Progress::cancel`] is called.
 pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -> Result<Report> {
     let root = real_root(root)?;
+    let seen = Mutex::new(LinkSet::new());
+    let top_files = options.top_files;
 
-    let mut children: HashMap<OsString, Entry> = HashMap::new();
-    let mut largest: BinaryHeap<Reverse<(u64, PathBuf)>> = BinaryHeap::new();
-    let mut seen_links = HashSet::new();
+    // A folder's tag is the root's child it is in, as an index into
+    // `Part::entries` of the part that read the root; the root has none.
+    let parts = walk(
+        threads(),
+        Walked {
+            path: root.clone(),
+            tag: None,
+        },
+        &|| progress.is_cancelled(),
+        Part::default,
+        |part: &mut Part, folder: Walked<Option<u32>>, next| {
+            let Ok(entries) = std::fs::read_dir(&folder.path) else {
+                part.unreadable += 1;
+                return;
+            };
+            let mut files = 0;
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    part.unreadable += 1;
+                    continue;
+                };
+                let Ok(kind) = entry.file_type() else {
+                    part.unreadable += 1;
+                    continue;
+                };
+                let is_dir = kind.is_dir();
+                let top = match folder.tag {
+                    Some(top) => top,
+                    None => {
+                        let name = entry.file_name();
+                        part.entries.push(Entry {
+                            name: name.to_string_lossy().into_owned(),
+                            path: root.join(&name),
+                            bytes: 0,
+                            is_dir,
+                            file_count: 0,
+                            covered_by: None,
+                        });
+                        (part.entries.len() - 1) as u32
+                    }
+                };
+                if is_dir {
+                    part.dir_count += 1;
+                    next.push(Walked {
+                        path: entry.path(),
+                        tag: Some(top),
+                    });
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else {
+                    part.unreadable += 1;
+                    continue;
+                };
+                files += 1;
+                let counted = part.top(top);
+                counted.1 += 1;
+                if !first_sighting(&meta, &seen) {
+                    continue;
+                }
+                let bytes = disk_size(&meta);
+                part.top(top).0 += bytes;
+                part.total_bytes += bytes;
+                // A file's path is made only when it may enter the largest.
+                // A tie with the smallest kept goes in too, so the path
+                // decides it, whatever order the walk handed the two over in.
+                let smallest_kept = part.largest.peek().map(|Reverse((kept, _))| *kept);
+                let enters = part.largest.len() < top_files
+                    || smallest_kept.is_some_and(|kept| bytes >= kept);
+                if top_files > 0 && enters {
+                    keep_largest(&mut part.largest, (bytes, entry.path()), top_files);
+                }
+            }
+            part.file_count += files;
+            progress.files.fetch_add(files, Ordering::Relaxed);
+        },
+    );
+    if progress.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+
     let mut report = Report {
-        root: root.clone(),
+        root,
         total_bytes: 0,
         file_count: 0,
         dir_count: 0,
@@ -146,107 +215,32 @@ pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -
         entries: Vec::new(),
         largest_files: Vec::new(),
     };
-
-    let walker = WalkDirGeneric::<((), Option<Metadata>)>::new(&root)
-        .skip_hidden(false)
-        .follow_links(false)
-        .parallelism(Parallelism::RayonNewPool(threads()))
-        .sort(false)
-        // Runs on the reading threads, so file details are fetched side by
-        // side there and not one at a time by the loop below (as `live`).
-        .process_read_dir(|_, _, _, children| {
-            for child in children.iter_mut().flatten() {
-                if !child.file_type.is_dir() {
-                    child.client_state = child.metadata().ok();
-                }
-            }
-        });
-
-    for item in walker {
-        if progress.is_cancelled() {
-            return Err(Error::Cancelled);
+    let mut largest = BinaryHeap::new();
+    let mut tops: Vec<(u64, u64)> = Vec::new();
+    for part in parts {
+        report.total_bytes += part.total_bytes;
+        report.file_count += part.file_count;
+        report.dir_count += part.dir_count;
+        report.unreadable += part.unreadable;
+        if !part.entries.is_empty() {
+            report.entries = part.entries;
         }
-        let Ok(item) = item else {
-            report.unreadable += 1;
-            continue;
-        };
-        if item.depth == 0 {
-            continue;
+        if tops.len() < part.tops.len() {
+            tops.resize(part.tops.len(), (0, 0));
         }
-
-        let is_dir = item.file_type.is_dir();
-        // The root's child this item is in: itself at depth 1, else the
-        // first part of its folder's path below the root. Neither builds a
-        // path for the item, which most of a scan's items never need.
-        let top_name = if item.depth == 1 {
-            item.file_name.as_os_str()
-        } else {
-            match item
-                .parent_path
-                .strip_prefix(&root)
-                .ok()
-                .and_then(|rel| rel.components().next())
-            {
-                Some(part) => part.as_os_str(),
-                None => continue,
-            }
-        };
-        if !children.contains_key(top_name) {
-            let name = top_name.to_os_string();
-            children.insert(
-                name.clone(),
-                Entry {
-                    name: name.to_string_lossy().into_owned(),
-                    path: root.join(&name),
-                    bytes: 0,
-                    is_dir: false,
-                    file_count: 0,
-                    covered_by: None,
-                },
-            );
+        for (sum, (bytes, files)) in tops.iter_mut().zip(part.tops) {
+            sum.0 += bytes;
+            sum.1 += files;
         }
-        let Some(child) = children.get_mut(top_name) else {
-            continue;
-        };
-        if item.depth == 1 {
-            child.is_dir = is_dir;
-        }
-
-        if is_dir {
-            report.dir_count += 1;
-            continue;
-        }
-
-        let Some(meta) = &item.client_state else {
-            report.unreadable += 1;
-            continue;
-        };
-        report.file_count += 1;
-        progress.files.fetch_add(1, Ordering::Relaxed);
-        child.file_count += 1;
-
-        if !first_sighting(meta, &mut seen_links) {
-            continue;
-        }
-        let bytes = disk_size(meta);
-        report.total_bytes += bytes;
-        child.bytes += bytes;
-
-        // A file's path is made only when it may enter the largest. A tie
-        // with the smallest kept goes in too, so the path decides it as
-        // before, whatever order the walk handed the two over in.
-        let smallest_kept = largest.peek().map(|Reverse((kept, _))| *kept);
-        let enters =
-            largest.len() < options.top_files || smallest_kept.is_some_and(|kept| bytes >= kept);
-        if options.top_files > 0 && enters {
-            largest.push(Reverse((bytes, item.path())));
-            if largest.len() > options.top_files {
-                largest.pop();
-            }
+        for Reverse(file) in part.largest {
+            keep_largest(&mut largest, file, top_files);
         }
     }
+    for (entry, (bytes, files)) in report.entries.iter_mut().zip(tops) {
+        entry.bytes = bytes;
+        entry.file_count = files;
+    }
 
-    report.entries = children.into_values().collect();
     report
         .entries
         .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
@@ -257,6 +251,43 @@ pub fn scan_with_progress(root: &Path, options: &Options, progress: &Progress) -
         .collect();
 
     Ok(report)
+}
+
+/// What one thread of a [`scan`] counted.
+#[derive(Default)]
+struct Part {
+    /// The root's children, filled by the one part that read the root.
+    entries: Vec<Entry>,
+    /// Bytes and files counted for each of the root's children, by index.
+    tops: Vec<(u64, u64)>,
+    total_bytes: u64,
+    file_count: u64,
+    dir_count: u64,
+    unreadable: u64,
+    largest: BinaryHeap<Reverse<(u64, PathBuf)>>,
+}
+
+impl Part {
+    fn top(&mut self, index: u32) -> &mut (u64, u64) {
+        let index = index as usize;
+        if self.tops.len() <= index {
+            self.tops.resize(index + 1, (0, 0));
+        }
+        &mut self.tops[index]
+    }
+}
+
+/// Keeps the `most` largest files, by size and then by path, so which of
+/// two files of the same size is kept never depends on the walk's order.
+fn keep_largest(
+    largest: &mut BinaryHeap<Reverse<(u64, PathBuf)>>,
+    file: (u64, PathBuf),
+    most: usize,
+) {
+    largest.push(Reverse(file));
+    if largest.len() > most {
+        largest.pop();
+    }
 }
 
 #[cfg(test)]
@@ -337,6 +368,41 @@ mod tests {
 
         assert!(report.total_bytes >= 300_000);
         assert!(report.total_bytes < 600_000, "got {}", report.total_bytes);
+    }
+
+    /// A folder the system will not list is counted, in the scan and in the
+    /// explorer alike, so its sizes read as a lower bound.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_is_counted_as_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("open/a.bin"), 10);
+        write(&dir.path().join("shut/b.bin"), 10);
+        let shut = dir.path().join("shut");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads every folder whatever its mode, so there is nothing to see.
+        let refused = fs::read_dir(&shut).is_err();
+
+        let report = scan(dir.path(), &Options::default());
+        let live = Live::new(dir.path()).unwrap();
+        live.run();
+        let folder = live.folder(&list(live.root()).unwrap());
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+
+        if !refused {
+            return;
+        }
+        let report = report.unwrap();
+        assert_eq!(
+            (report.unreadable, report.file_count, report.dir_count),
+            (1, 1, 2)
+        );
+        assert_eq!(
+            (folder.unreadable, folder.file_count, folder.dir_count),
+            (1, 1, 2)
+        );
     }
 
     #[test]

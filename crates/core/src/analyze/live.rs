@@ -9,16 +9,13 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::ffi::{OsStr, OsString};
-use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
-use jwalk::{Parallelism, WalkDirGeneric};
-
-use super::{Covered, File, real_root, threads};
+use super::{Covered, File, real_root};
 use crate::Result;
-use crate::fsutil::{LinkSet, disk_size, first_sighting};
+use crate::fsutil::{Folder as Walked, LinkSet, disk_size, first_sighting, threads, walk};
 
 /// How many of the largest files are remembered for the whole scan. More than
 /// any one screen shows, so that folders further down have their own list.
@@ -123,13 +120,20 @@ pub struct Folder {
 #[derive(Debug, Default)]
 struct Node {
     name: OsString,
+    /// The folder this one is in, as an index into [`Tree::nodes`]; the
+    /// root's is its own.
+    parent: u32,
     bytes: u64,
     files: u64,
     dirs: u64,
     unreadable: u64,
     /// Folders directly inside, as indexes into [`Tree::nodes`].
     children: Vec<u32>,
-    /// The walk has left this folder, so its numbers are final.
+    /// This folder's own read, if not done yet, and the folders directly
+    /// inside it that are not done.
+    pending: u32,
+    /// This folder and every one below it have been read, so its numbers
+    /// are final.
     done: bool,
 }
 
@@ -166,7 +170,10 @@ pub struct Live {
     root: PathBuf,
     tree: Mutex<Tree>,
     files: AtomicU64,
-    stopped: Arc<AtomicBool>,
+    /// The smallest of the largest files kept, once [`LARGEST_KEPT`] are:
+    /// a file no larger cannot enter, so the walk makes no path for it.
+    floor: AtomicU64,
+    stopped: AtomicBool,
     ended: AtomicBool,
 }
 
@@ -177,11 +184,15 @@ impl Live {
         Ok(Self {
             root,
             tree: Mutex::new(Tree {
-                nodes: vec![Node::default()],
+                nodes: vec![Node {
+                    pending: 1,
+                    ..Node::default()
+                }],
                 largest: BinaryHeap::new(),
             }),
             files: AtomicU64::new(0),
-            stopped: Arc::new(AtomicBool::new(false)),
+            floor: AtomicU64::new(0),
+            stopped: AtomicBool::new(false),
             ended: AtomicBool::new(false),
         })
     }
@@ -234,112 +245,116 @@ impl Live {
         }
         let _ended = Ended(&self.ended);
 
-        let stopped = Arc::clone(&self.stopped);
-        let walker = WalkDirGeneric::<((), Option<Metadata>)>::new(&self.root)
-            .skip_hidden(false)
-            .follow_links(false)
-            .parallelism(Parallelism::RayonNewPool(threads()))
-            .sort(false)
-            // Runs on the reading threads, so file details are fetched side
-            // by side there and not one at a time by the loop below.
-            .process_read_dir(move |_, _, _, children| {
-                if stopped.load(Ordering::Relaxed) {
-                    children.clear();
-                    return;
-                }
-                for child in children.iter_mut().flatten() {
-                    if !child.file_type.is_dir() {
-                        child.client_state = child.metadata().ok();
+        let seen = Mutex::new(LinkSet::new());
+        walk(
+            threads(),
+            Walked {
+                path: self.root.clone(),
+                tag: 0u32,
+            },
+            &|| self.was_stopped(),
+            || (),
+            |_, folder, next| self.read(folder, next, &seen),
+        );
+    }
+
+    /// Reads one folder, then adds what it holds directly to it and to every
+    /// folder above, in one turn of the lock.
+    fn read(&self, folder: Walked<u32>, next: &mut Vec<Walked<u32>>, seen: &Mutex<LinkSet>) {
+        let id = folder.tag;
+        let mut inside: Vec<(OsString, PathBuf)> = Vec::new();
+        let (mut bytes, mut files, mut unreadable) = (0u64, 0u64, 0u64);
+        let mut large: Vec<(u64, PathBuf)> = Vec::new();
+        match std::fs::read_dir(&folder.path) {
+            Err(_) => unreadable += 1,
+            Ok(entries) => {
+                let floor = self.floor.load(Ordering::Relaxed);
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        unreadable += 1;
+                        continue;
+                    };
+                    let Ok(kind) = entry.file_type() else {
+                        unreadable += 1;
+                        continue;
+                    };
+                    if kind.is_dir() {
+                        inside.push((entry.file_name(), entry.path()));
+                        continue;
+                    }
+                    let Ok(meta) = entry.metadata() else {
+                        unreadable += 1;
+                        continue;
+                    };
+                    files += 1;
+                    let size = if first_sighting(&meta, seen) {
+                        disk_size(&meta)
+                    } else {
+                        0
+                    };
+                    bytes += size;
+                    if size > floor || floor == 0 {
+                        large.push((size, entry.path()));
                     }
                 }
+            }
+        }
+        self.files.fetch_add(files, Ordering::Relaxed);
+
+        let mut tree = self.tree();
+        let first_child = tree.nodes.len() as u32;
+        let count = inside.len() as u32;
+        for (offset, (name, path)) in inside.into_iter().enumerate() {
+            let child = first_child + offset as u32;
+            tree.nodes.push(Node {
+                name,
+                parent: id,
+                pending: 1,
+                ..Node::default()
             });
+            tree.nodes[id as usize].children.push(child);
+            next.push(Walked { path, tag: child });
+        }
+        // This folder's read is done; the folders found are not.
+        tree.nodes[id as usize].pending += count;
+        let mut at = id;
+        loop {
+            let node = &mut tree.nodes[at as usize];
+            node.bytes += bytes;
+            node.files += files;
+            node.dirs += u64::from(count);
+            node.unreadable += unreadable;
+            if at == 0 {
+                break;
+            }
+            at = node.parent;
+        }
+        let mut at = id;
+        loop {
+            let node = &mut tree.nodes[at as usize];
+            node.pending -= 1;
+            if node.pending > 0 {
+                break;
+            }
+            node.done = true;
+            if at == 0 {
+                break;
+            }
+            at = node.parent;
+        }
 
-        let mut seen = LinkSet::new();
-        // The folders the walk is inside, outermost first. Entries arrive
-        // parent first and a folder's contents before its next sibling, so
-        // an entry's depth says which of these it belongs to.
-        let mut inside: Vec<u32> = vec![0];
-        for item in walker {
-            if self.was_stopped() {
-                return;
-            }
-            let mut tree = self.tree();
-            let item = match item {
-                Ok(item) => item,
-                Err(err) => {
-                    let depth = err.depth().clamp(1, inside.len());
-                    for &id in &inside[..depth] {
-                        tree.nodes[id as usize].unreadable += 1;
-                    }
-                    continue;
-                }
-            };
-            let depth = item.depth;
-            if depth == 0 {
-                continue;
-            }
-            while inside.len() > depth {
-                if let Some(left) = inside.pop() {
-                    tree.nodes[left as usize].done = true;
-                }
-            }
-            if inside.len() < depth {
-                // Would mean an entry arrived before its parent, which the
-                // walker does not do. Counting it in the wrong place would be
-                // worse than not counting it.
-                continue;
-            }
-
-            if item.file_type.is_dir() {
-                let id = tree.nodes.len() as u32;
-                tree.nodes.push(Node {
-                    name: item.file_name.clone(),
-                    ..Node::default()
-                });
-                let parent = inside[depth - 1] as usize;
-                tree.nodes[parent].children.push(id);
-                for &above in &inside {
-                    tree.nodes[above as usize].dirs += 1;
-                }
-                inside.push(id);
-                continue;
-            }
-
-            let Some(meta) = &item.client_state else {
-                for &above in &inside {
-                    tree.nodes[above as usize].unreadable += 1;
-                }
-                continue;
-            };
-            self.files.fetch_add(1, Ordering::Relaxed);
-            let bytes = if first_sighting(meta, &mut seen) {
-                disk_size(meta)
-            } else {
-                0
-            };
-            for &above in &inside {
-                let node = &mut tree.nodes[above as usize];
-                node.files += 1;
-                node.bytes += bytes;
-            }
-
+        for (size, path) in large {
             let smallest = tree.largest.peek().map_or(0, |Reverse((least, _))| *least);
-            if tree.largest.len() < LARGEST_KEPT || bytes > smallest {
-                tree.largest.push(Reverse((bytes, item.path())));
+            if tree.largest.len() < LARGEST_KEPT || size > smallest {
+                tree.largest.push(Reverse((size, path)));
                 if tree.largest.len() > LARGEST_KEPT {
                     tree.largest.pop();
                 }
             }
         }
-
-        // A stop can also end the walk by drying it up, without the loop
-        // above seeing it. The folders still open were not finished then.
-        if self.was_stopped() {
-            return;
-        }
-        let mut tree = self.tree();
-        for id in inside {
-            tree.nodes[id as usize].done = true;
+        if tree.largest.len() >= LARGEST_KEPT {
+            let smallest = tree.largest.peek().map_or(0, |Reverse((least, _))| *least);
+            self.floor.store(smallest.max(1), Ordering::Relaxed);
         }
     }
 
