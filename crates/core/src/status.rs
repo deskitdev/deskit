@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sysinfo::{
-    Components, Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks, ProcessesToUpdate, System,
+    Components, CpuRefreshKind, Disks, MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, Networks,
+    ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind,
 };
 
 pub use self::battery::{Battery, BatteryState};
@@ -268,26 +269,89 @@ const GPUS_EVERY: Duration = Duration::from_secs(5);
 /// and a fan's speed changes over seconds, as a temperature does.
 const FANS_EVERY: Duration = Duration::from_secs(5);
 
-/// How often the processor's time split is measured on macOS. Each
-/// measurement is `iostat` watching for one second, so a new one starts at
-/// most every 5 seconds and its figures describe the second before it
-/// arrived.
+/// How often the processor's time split is measured on macOS, for a
+/// monitor that lasts (see [`Use`]). Each measurement is `iostat` watching
+/// for one second, so a new one starts at most every 5 seconds and its
+/// figures describe the second before it arrived.
 const CPU_TIME_EVERY: Duration = Duration::from_secs(5);
 
 /// How long the one-off [`snapshot`] waits for readings taken by a tool
-/// that have not come yet. On macOS the time split takes a second to
-/// measure; the others answer within a few hundredths. One that has not
+/// that have not come yet. They answer within a few hundredths of a second
+/// on an idle machine; the limit is for a busy one. One that has not
 /// answered by then is left out of the report rather than holding it up.
 const FIRST_READING_WAIT: Duration = Duration::from_secs(2);
+
+/// What the readings are taken for, which decides what is worth starting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// One report, then the monitor is gone ([`snapshot`]). A reading that
+    /// takes a tool longer to measure than the rest of the report takes is
+    /// left out, and that tool is not started: started and not waited for,
+    /// it would go on running after the report, and after the program that
+    /// asked for it.
+    Once,
+    /// Samples taken again and again ([`Monitor::new`], [`watch`], the
+    /// dashboard): every reading, each from the first sample after it
+    /// arrives.
+    Lasting,
+}
+
+/// The systems that differ in which readings they take with a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Platform {
+    Mac,
+    Linux,
+    Other,
+}
+
+impl Platform {
+    fn this() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Mac
+        } else if cfg!(target_os = "linux") {
+            Self::Linux
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Which readings are taken by a tool on a thread of their own. A reading
+/// that is not taken is absent, never zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Readers {
+    gpus: bool,
+    fans: bool,
+    /// On macOS only: `iostat`, which cannot measure over less than a
+    /// second. On Linux the split comes from `/proc/stat` without a tool,
+    /// over the same window as the CPU load, so it is in a report taken
+    /// once as well; Windows gives none.
+    cpu_time: bool,
+    kinds: bool,
+}
+
+impl Readers {
+    fn for_use(platform: Platform, used: Use) -> Self {
+        let (mac, linux) = (platform == Platform::Mac, platform == Platform::Linux);
+        Self {
+            gpus: mac || linux,
+            fans: linux,
+            // A report taken once is otherwise ready in a few tenths of a
+            // second; waiting a second for this one would make it about
+            // three times as slow.
+            cpu_time: mac && used == Use::Lasting,
+            kinds: mac || linux,
+        }
+    }
+}
 
 fn due(read: Option<Instant>, every: Duration) -> bool {
     read.is_none_or(|read| read.elapsed() >= every)
 }
 
 impl Slow {
-    fn new() -> Self {
-        let mac = cfg!(target_os = "macos");
-        let linux = cfg!(target_os = "linux");
+    /// Starts the readers asked for, and no other.
+    fn new(readers: Readers) -> Self {
         Self {
             battery: None,
             battery_read: None,
@@ -296,13 +360,19 @@ impl Slow {
             sensors: Components::new().ok(),
             temperatures: Vec::new(),
             temperatures_read: None,
-            gpus: (mac || linux)
+            gpus: readers
+                .gpus
                 .then(|| Background::start(gpu::read, Some(GPUS_EVERY), Vec::new())),
-            fans: linux.then(|| Background::start(fans::read, Some(FANS_EVERY), Vec::new())),
-            cpu_time: mac
+            fans: readers
+                .fans
+                .then(|| Background::start(fans::read, Some(FANS_EVERY), Vec::new())),
+            cpu_time: readers
+                .cpu_time
                 .then(|| Background::start(cpu::read_time_with_iostat, Some(CPU_TIME_EVERY), None)),
             // They do not change while the machine runs.
-            kinds: (mac || linux).then(|| Background::start(cpu::read_kinds, None, Vec::new())),
+            kinds: readers
+                .kinds
+                .then(|| Background::start(cpu::read_kinds, None, Vec::new())),
         }
     }
 
@@ -462,15 +532,48 @@ fn total_io(usages: &[sysinfo::DiskUsage], elapsed: f64) -> Option<DiskIo> {
     total
 }
 
+/// What is read about each process, when the monitor starts and at every
+/// sample: what `System::refresh_processes` reads. A sample shows each
+/// one's name, load and memory, and on Linux leaves out its threads, which
+/// it can tell only once they are read as tasks.
+fn processes() -> ProcessRefreshKind {
+    ProcessRefreshKind::nothing()
+        .with_memory()
+        .with_cpu()
+        .with_disk_usage()
+        .with_exe(UpdateKind::OnlyIfNotSet)
+        .with_tasks()
+}
+
 impl Monitor {
+    /// A monitor for samples taken again and again, which takes every
+    /// reading the system gives, the processor's time split on macOS
+    /// included (from the first sample after its first one-second
+    /// measurement). For one report, use [`snapshot`].
+    ///
     /// The first [`sample`](Self::sample) should be taken at least
     /// [`MIN_SAMPLE_INTERVAL`] after this returns, otherwise CPU load reads as zero.
     pub fn new() -> Result<Self> {
+        Self::for_use(Use::Lasting)
+    }
+
+    fn for_use(used: Use) -> Result<Self> {
         // First, so that the readings taken by the system's tools run while
-        // the rest is opened, which takes most of half a second.
-        let slow = Slow::new();
+        // the rest is opened.
+        Self::with_slow(Slow::new(Readers::for_use(Platform::this(), used)))
+    }
+
+    fn with_slow(slow: Slow) -> Result<Self> {
+        // The processes are read as every sample reads them, and no more.
+        // Everything about them (their command lines, environments, users
+        // and folders) took about 0.47 s of a 0.5 s start on a Mac with 570
+        // processes, for nothing a sample shows.
+        let first = RefreshKind::nothing()
+            .with_memory(MemoryRefreshKind::everything())
+            .with_cpu(CpuRefreshKind::everything())
+            .with_processes(processes());
         Ok(Self {
-            sys: System::new_all()?,
+            sys: System::new_with_specifics(first)?,
             networks: Networks::new_with_refreshed_list()?,
             disks: Disks::new_with_refreshed_list()?,
             last_sample: Instant::now(),
@@ -485,7 +588,8 @@ impl Monitor {
 
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
-        self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        self.sys
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, processes());
         self.networks.refresh(true);
         self.disks.refresh(true);
         self.slow.refresh();
@@ -644,11 +748,15 @@ impl Monitor {
 pub const MIN_SAMPLE_INTERVAL: std::time::Duration = MINIMUM_CPU_UPDATE_INTERVAL;
 
 /// Collects a single snapshot. Blocks for a fraction of a second because CPU
-/// load and network speed are measured as a change between two samples,
-/// and on macOS for about a second, while `iostat` measures how the
-/// processor's time divides.
+/// load and network speed are measured as a change between two samples.
+///
+/// On macOS it leaves the processor's time split out (`cpu.time` is
+/// `None`) and does not start `iostat`, which needs a second to measure
+/// it: a [`Monitor`] that lasts, as [`watch`] uses, has it. On Linux the
+/// split is read from the kernel's counters over the same window as the
+/// CPU load, so a snapshot has it; Windows gives none.
 pub fn snapshot(top_processes: usize) -> Result<Snapshot> {
-    let mut monitor = Monitor::new()?;
+    let mut monitor = Monitor::for_use(Use::Once)?;
     std::thread::sleep(MIN_SAMPLE_INTERVAL);
     monitor.slow.settle(FIRST_READING_WAIT);
     Ok(monitor.sample(top_processes, ProcessSort::Cpu))
@@ -792,6 +900,10 @@ mod tests {
                 assert!((0.0..=100.0).contains(&share), "{time:?}");
             }
         }
+        // A report taken once does not wait the second `iostat` needs.
+        if cfg!(target_os = "macos") {
+            assert_eq!(snap.cpu.time, None);
+        }
         for kind in &snap.cpu.kinds {
             assert!(kind.cores > 0 && !kind.name.is_empty());
             assert_eq!(kind.usage_percent.is_some(), !kind.core_indexes.is_empty());
@@ -886,7 +998,86 @@ mod tests {
         for every in [GPUS_EVERY, FANS_EVERY, CPU_TIME_EVERY] {
             assert!(every >= Duration::from_secs(2));
         }
-        assert!(FIRST_READING_WAIT > Duration::from_secs(1));
+        // A stuck tool is left out of a report taken once before its own
+        // time limit would stop it.
+        assert!(FIRST_READING_WAIT < crate::program::LIMIT);
+    }
+
+    const NO_READERS: Readers = Readers {
+        gpus: false,
+        fans: false,
+        cpu_time: false,
+        kinds: false,
+    };
+
+    #[test]
+    fn a_report_taken_once_starts_no_iostat_and_a_lasting_monitor_does() {
+        let platforms = [Platform::Mac, Platform::Linux, Platform::Other];
+        for platform in platforms {
+            let once = Readers::for_use(platform, Use::Once);
+            let lasting = Readers::for_use(platform, Use::Lasting);
+            assert!(!once.cpu_time, "{platform:?}");
+            // Nothing else is left out of a report taken once.
+            assert_eq!(
+                once,
+                Readers {
+                    cpu_time: false,
+                    ..lasting
+                },
+                "{platform:?}"
+            );
+        }
+        let mac = |used| Readers::for_use(Platform::Mac, used);
+        assert_eq!(
+            mac(Use::Lasting),
+            Readers {
+                gpus: true,
+                fans: false,
+                cpu_time: true,
+                kinds: true,
+            }
+        );
+        // The GPUs and which core is which still come in a report taken once.
+        assert!(mac(Use::Once).gpus && mac(Use::Once).kinds);
+        // Linux needs no tool for the split: it reads the kernel's counters
+        // over the same window as the CPU load, in a report taken once too.
+        assert!(!Readers::for_use(Platform::Linux, Use::Lasting).cpu_time);
+        assert_eq!(Readers::for_use(Platform::Other, Use::Lasting), NO_READERS);
+
+        // The readers started are exactly those asked for.
+        let slow = Slow::new(NO_READERS);
+        assert!(slow.cpu_time.is_none() && slow.gpus.is_none());
+        assert!(slow.fans.is_none() && slow.kinds.is_none());
+    }
+
+    #[test]
+    fn a_lasting_monitor_shows_the_time_split_from_the_first_sample_after_it_arrives() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Stands in for `iostat`, and answers only when told to.
+        static MEASURED: AtomicBool = AtomicBool::new(false);
+        fn measure() -> Option<CpuTime> {
+            while !MEASURED.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Some(CpuTime {
+                user_percent: 47.0,
+                system_percent: 6.0,
+                idle_percent: 47.0,
+            })
+        }
+        let mut slow = Slow::new(NO_READERS);
+        slow.cpu_time = Some(Background::start(measure, Some(CPU_TIME_EVERY), None));
+        let mut monitor = Monitor::with_slow(slow).unwrap();
+        let first = monitor.sample(1, ProcessSort::Cpu);
+        MEASURED.store(true, Ordering::SeqCst);
+        monitor.slow.settle(Duration::from_secs(30));
+        let second = monitor.sample(1, ProcessSort::Cpu);
+        // On Linux the split comes from the kernel's counters instead.
+        if !cfg!(target_os = "linux") {
+            assert_eq!(first.cpu.time, None);
+            assert_eq!(second.cpu.time, measure());
+        }
     }
 
     fn reading(label: &str, celsius: f32) -> Temperature {

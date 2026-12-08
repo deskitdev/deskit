@@ -7,7 +7,8 @@
 //! - Time split: on Linux the `cpu` line of `/proc/stat`, compared between
 //!   two samples. On macOS the system keeps these counters where only a
 //!   system call reaches them, so its own `iostat` measures them over one
-//!   second. Not read on Windows.
+//!   second, for a monitor that lasts only: a report taken once leaves the
+//!   split out rather than wait for it. Not read on Windows.
 //! - Core kinds: on macOS, `sysctl hw` gives the kinds and how many cores
 //!   each has (`hw.nperflevels`, `hw.perflevelN.name`,
 //!   `hw.perflevelN.logicalcpu`, which Apple documents), and the device tree

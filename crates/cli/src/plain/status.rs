@@ -544,6 +544,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_report_without_the_time_split_says_the_rest_and_nothing_about_it() {
+        // As a Mac gives it in a report taken once: everything but the split.
+        let mut snap = with_processor_readings(bare());
+        snap.cpu.time = None;
+        for width in [80, 96] {
+            let style = Style {
+                width,
+                ..Style::plain()
+            };
+            let text = render(&snap, style);
+            let expected = "4 cores\n          load average 3.18 3.83 3.39\n          \
+                            2 performance cores at 10%";
+            assert!(text.contains(expected), "{width}: {text}");
+            for absent in ["user", "system ", "idle", " 0%"] {
+                assert!(!text.contains(absent), "{width}: {absent:?} in:\n{text}");
+            }
+            assert!(text.lines().all(|l| columns(l) <= width), "{text}");
+            assert!(text.lines().all(|l| l == l.trim_end()), "{text:?}");
+        }
+        assert_eq!(cpu_time_facts(&snap.cpu), ["load average 3.18 3.83 3.39"]);
+        // In JSON the field is there, as null.
+        let json = serde_json::to_value(&snap).unwrap();
+        assert!(json["cpu"].get("time").is_some_and(|time| time.is_null()));
+    }
+
+    #[test]
     fn battery_temperatures_and_disk_activity_are_stated_as_read() {
         let mut snap = bare();
         snap.battery = Some(Battery {
