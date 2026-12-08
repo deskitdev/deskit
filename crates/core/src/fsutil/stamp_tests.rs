@@ -18,7 +18,8 @@ fn the_digest_is_fnv_1a() {
 #[test]
 fn times_count_from_1970_either_way() {
     assert_eq!(time_ns(UNIX_EPOCH), 0);
-    assert_eq!(time_ns(UNIX_EPOCH + Duration::new(2, 5)), 2_000_000_005);
+    // In hundreds of nanoseconds, the finest step Windows' clock keeps.
+    assert_eq!(time_ns(UNIX_EPOCH + Duration::new(2, 500)), 2_000_000_500);
     assert_eq!(time_ns(UNIX_EPOCH - Duration::from_secs(3)), -3_000_000_000);
 }
 
