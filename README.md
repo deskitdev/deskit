@@ -10,18 +10,20 @@
 </div>
 
 ```
-$ dkit analyze --plain --limit 5 --top-files 0 /System/Library     # 3.3 s on a MacBook Pro (M4 Pro)
+$ dkit analyze --plain --limit 5 --top-files 0 /System/Library
 
-  /System/Library  22.8 GB · 299,393 files · 162,924 folders
+  /System/Library  22.8 GB · 299,709 files · 162,924 folders
 
     12.0 GB  ████████▍░░░░░░░   52.4%  AssetsV2/
-     3.8 GB  ██▋░░░░░░░░░░░░░   16.8%  PrivateFrameworks/
+     3.8 GB  ██▋░░░░░░░░░░░░░   16.7%  PrivateFrameworks/
      931 MB  ▋░░░░░░░░░░░░░░░    4.1%  CoreServices/
      849 MB  ▋░░░░░░░░░░░░░░░    3.7%  LinguisticData/
-     830 MB  ▋░░░░░░░░░░░░░░░    3.6%  Templates/
+     832 MB  ▋░░░░░░░░░░░░░░░    3.6%  Frameworks/
              + 155 more · 4.4 GB
 
   66 items could not be read (permission denied).
+
+# 2.8 s on a MacBook Pro (M4 Pro)
 ```
 
 ## Features
