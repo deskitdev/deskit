@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use deskit_core::format;
 use deskit_core::status::{
-    Battery, BatteryState, Cpu, DiskIo, Gpu, Snapshot, notable_temperatures,
+    Battery, BatteryState, Cpu, DiskIo, Gpu, Network, Snapshot, notable_temperatures,
 };
 
 use super::{Style, columns, fraction};
@@ -161,6 +161,69 @@ fn facts_row(o: &mut String, label: &str, facts: &[String], style: Style) {
     }
 }
 
+/// The usual columns of a Network row's interface name, and of each rate.
+const NAME: usize = 10;
+const RATE: usize = 11;
+
+/// `1.2 MB/s`.
+fn rate(bytes_per_sec: u64) -> String {
+    format!("{}/s", format::bytes(bytes_per_sec))
+}
+
+/// How much of an interface's totals since boot its Network row shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Totals {
+    SinceBoot,
+    InOut,
+    Left,
+}
+
+impl Totals {
+    fn text(self, n: &Network) -> Option<String> {
+        let (down, up) = (
+            format::bytes(n.received_bytes),
+            format::bytes(n.transmitted_bytes),
+        );
+        match self {
+            Totals::SinceBoot => Some(format!("{down} in, {up} out since boot")),
+            Totals::InOut => Some(format!("{down} in, {up} out")),
+            Totals::Left => None,
+        }
+    }
+}
+
+/// The interface name's column and the totals' form for the Network rows
+/// at `width`, the same for every row so their columns line up.
+///
+/// The rates are what the rows are for, so they always stay; the totals
+/// since boot give way first, " since boot" before the figures, as they
+/// only add context. A name longer than the usual column widens it for
+/// every row, up to what still leaves the rates room, and is squeezed
+/// past that.
+fn network_layout(rows: &[Network], width: usize) -> (usize, Totals) {
+    // The indent, ` ↓ ` after the name, and `   ↑ ` between the rates.
+    const FIXED: usize = 2 + 3 + 5;
+    let rates = |n: &Network| {
+        columns(&rate(n.received_bytes_per_sec)).max(RATE)
+            + columns(&rate(n.transmitted_bytes_per_sec)).max(RATE)
+    };
+    let widest_rates = rows.iter().map(rates).max().unwrap_or(2 * RATE);
+    let longest = rows.iter().map(|n| columns(&n.interface)).max();
+    let most = width.saturating_sub(FIXED + widest_rates).max(NAME);
+    let name = longest.unwrap_or(0).clamp(NAME, most);
+    let fits = |form: Totals| {
+        rows.iter().all(|n| {
+            let tail = form.text(n).map_or(0, |text| 3 + columns(&text));
+            FIXED + name + rates(n) + tail <= width
+        })
+    };
+    let totals = [Totals::SinceBoot, Totals::InOut]
+        .into_iter()
+        .find(|&form| fits(form))
+        .unwrap_or(Totals::Left);
+    (name, totals)
+}
+
 pub fn render(s: &Snapshot, style: Style) -> String {
     let mut out = String::new();
     let o = &mut out;
@@ -288,20 +351,21 @@ pub fn render(s: &Snapshot, style: Style) -> String {
     if !s.networks.is_empty() {
         let _ = writeln!(o, "\n  {}", style.bold("Network"));
         // Busiest first; idle tunnel interfaces are only shown in --json.
-        for n in s.networks.iter().take(INTERFACES_SHOWN) {
+        let shown = &s.networks[..s.networks.len().min(INTERFACES_SHOWN)];
+        let (name_width, totals) = network_layout(shown, style.width);
+        for n in shown {
+            let tail = totals
+                .text(n)
+                .map(|text| format!("   {}", style.dim(&text)))
+                .unwrap_or_default();
             let _ = writeln!(
                 o,
-                "  {:<10} {} {:>11}   {} {:>11}   {}",
-                n.interface,
+                "  {:<name_width$} {} {:>RATE$}   {} {:>RATE$}{tail}",
+                super::squeeze(&n.interface, name_width),
                 style.title("↓"),
-                format!("{}/s", format::bytes(n.received_bytes_per_sec)),
+                rate(n.received_bytes_per_sec),
                 style.title("↑"),
-                format!("{}/s", format::bytes(n.transmitted_bytes_per_sec)),
-                style.dim(&format!(
-                    "{} in, {} out since boot",
-                    format::bytes(n.received_bytes),
-                    format::bytes(n.transmitted_bytes)
-                ))
+                rate(n.transmitted_bytes_per_sec),
             );
         }
     }
@@ -654,6 +718,123 @@ pub(crate) mod tests {
             battery_wear(&worn),
             ["1 cycle", "full charge is 71% of design capacity"]
         );
+    }
+
+    const KB: u64 = deskit_core::format::BASE;
+    const MB: u64 = deskit_core::format::BASE.pow(2);
+
+    fn network(interface: &str, totals: (u64, u64), rates: (u64, u64)) -> Network {
+        Network {
+            interface: interface.into(),
+            received_bytes: totals.0,
+            transmitted_bytes: totals.1,
+            received_bytes_per_sec: rates.0,
+            transmitted_bytes_per_sec: rates.1,
+        }
+    }
+
+    /// The Network section's rows, each interface's line.
+    fn network_rows(text: &str) -> Vec<&str> {
+        text.lines().filter(|line| line.contains('↓')).collect()
+    }
+
+    /// Where the `↓` falls in each row, counted in columns.
+    fn arrow_columns(rows: &[&str]) -> Vec<usize> {
+        rows.iter()
+            .map(|row| columns(&row[..row.find('↓').unwrap()]))
+            .collect()
+    }
+
+    #[test]
+    fn network_rows_fit_every_width_and_give_up_the_totals_before_the_rates() {
+        let mut snap = bare();
+        snap.networks = vec![
+            network(
+                "en0",
+                (123 * GB + 4 * GB / 10, 45 * GB + 6 * GB / 10),
+                (12 * MB, 456 * KB),
+            ),
+            network("bridge100", (123 * GB, 123 * GB), (999 * KB, KB)),
+        ];
+        for width in [60, 64, 70, 76, 77, 80, 96] {
+            let style = Style {
+                width,
+                ..Style::plain()
+            };
+            let text = render(&snap, style);
+            assert!(
+                text.lines().all(|l| columns(l) <= width),
+                "{width}:\n{text}"
+            );
+            assert!(text.lines().all(|l| l == l.trim_end()), "{width}: {text:?}");
+
+            let rows = network_rows(&text);
+            assert_eq!(rows.len(), 2, "{width}:\n{text}");
+            for (row, n) in rows.iter().zip(&snap.networks) {
+                for figure in [
+                    rate(n.received_bytes_per_sec),
+                    rate(n.transmitted_bytes_per_sec),
+                ] {
+                    assert!(row.contains(&figure), "{width}: {figure} not in {row:?}");
+                }
+                assert!(row.contains('↑'), "{width}: {row:?}");
+            }
+            // One form for the whole section, so the rows read alike.
+            let form = |row: &&str| (row.ends_with(" since boot"), row.contains(" in, "));
+            assert!(
+                rows.iter().all(|row| form(row) == form(&rows[0])),
+                "{width}:\n{text}"
+            );
+            let (since_boot, totals) = form(&rows[0]);
+            assert_eq!(since_boot, width >= 80, "{width}:\n{text}");
+            assert_eq!(totals, width >= 70, "{width}:\n{text}");
+            assert!(
+                arrow_columns(&rows).windows(2).all(|w| w[0] == w[1]),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn network_rows_that_fit_are_written_as_they_always_were() {
+        let text = render(&bare(), Style::plain());
+        let expected = format!(
+            "\n  en0        ↓ {:>11}   ↑ {:>11}   1.0 GB in, 1.0 GB out since boot\n",
+            rate(1_000),
+            rate(2_000)
+        );
+        assert!(text.contains(&expected), "missing {expected:?} in:\n{text}");
+    }
+
+    #[test]
+    fn a_long_interface_name_widens_every_row_and_is_shortened_past_the_room() {
+        let long = "Ethernet adapter Local Area Connection 2";
+        let mut snap = bare();
+        snap.networks = vec![
+            network(long, (GB, GB), (KB, KB)),
+            network("en0", (GB, GB), (KB, KB)),
+        ];
+        for width in [60, 70, 80, 96] {
+            let style = Style {
+                width,
+                ..Style::plain()
+            };
+            let text = render(&snap, style);
+            assert!(
+                text.lines().all(|l| columns(l) <= width),
+                "{width}:\n{text}"
+            );
+            assert!(text.lines().all(|l| l == l.trim_end()), "{width}: {text:?}");
+            let rows = network_rows(&text);
+            assert!(
+                arrow_columns(&rows).windows(2).all(|w| w[0] == w[1]),
+                "{text}"
+            );
+            assert!(rows.iter().all(|row| row.contains(&rate(KB))), "{text}");
+            // Whole where there is room for it and the rates, shortened where not.
+            assert_eq!(rows[0].contains(long), width >= 80, "{width}:\n{text}");
+            assert_eq!(rows[0].contains('…'), width < 80, "{width}:\n{text}");
+        }
     }
 
     #[test]
