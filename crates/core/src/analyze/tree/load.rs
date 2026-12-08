@@ -304,13 +304,13 @@ impl Tree {
         &self.trailer
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn root(&self) -> &Path {
         &self.trailer.root
     }
 
     /// How many folders, the root included. Ids are `0..len()`; the root's is 0.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.folders.len()
     }

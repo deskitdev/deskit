@@ -169,7 +169,22 @@ fn a_quick_rescan_that_cannot_answer_exactly_is_a_full_count_that_saves_a_fresh_
     let single = unlisted(&home.tree(&work).unwrap(), &work);
     fs::hard_link(&single, work.join("big/linked")).unwrap();
     let now = t0 + 11 * MINUTE;
-    full(&ask(&home, &work, false, now), &work, now);
+    let counted = ask(&home, &work, false, now);
+    assert!(!counted.from_saved);
+    assert_eq!(counted.rescan, None);
+    assert_eq!(counted.scanned_unix, unix(now));
+    // The file is now in two top folders, and a scan counts it in whichever
+    // it reads first: the totals are compared, not the two folders' shares.
+    let again = scan(&work, &Options::default()).unwrap();
+    let totals = |report: &crate::analyze::Report| {
+        (
+            report.total_bytes,
+            report.file_count,
+            report.dir_count,
+            report.unreadable,
+        )
+    };
+    assert_eq!(totals(&counted.report), totals(&again));
     assert_eq!(
         home.tree(&work).unwrap().trailer().full_scan_unix,
         unix(now)

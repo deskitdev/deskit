@@ -6,12 +6,10 @@
 //! cargo run --release -p deskit-bulk --example walk -- <folder> [rounds]
 
 fn main() {
-    if !deskit_bulk::SUPPORTED {
-        eprintln!("getattrlistbulk is only on macOS");
-        return;
-    }
     #[cfg(target_os = "macos")]
     macos::main();
+    #[cfg(not(target_os = "macos"))]
+    eprintln!("getattrlistbulk is only on macOS");
 }
 
 #[cfg(target_os = "macos")]
