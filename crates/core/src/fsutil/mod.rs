@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 mod walk;
@@ -35,7 +35,7 @@ pub(crate) fn first_sighting(meta: &Metadata, seen: &Mutex<LinkSet>) -> bool {
     meta.nlink() <= 1
         || seen
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert((meta.dev(), meta.ino()))
 }
 
