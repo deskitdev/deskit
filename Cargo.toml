@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Md Obydullah"]
@@ -12,8 +12,8 @@ repository = "https://github.com/deskitdev/deskit"
 homepage = "https://deskit.dev"
 
 [workspace.dependencies]
-deskit-core = { path = "crates/core", version = "0.1.0" }
-deskit-bulk = { path = "crates/bulk", version = "0.1.0" }
+deskit-core = { path = "crates/core", version = "0.1.1" }
+deskit-bulk = { path = "crates/bulk", version = "0.1.1" }
 
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }

@@ -4,7 +4,7 @@ How long `dkit` takes and how much memory it uses, measured on a real Mac with a
 
 ## The numbers
 
-Measured on 2026-12-08 with `dkit` 0.1.1, not yet released at the time, on a MacBook Pro with an Apple M4 Pro (14 cores), 24 GB of memory and its internal SSD, running macOS 26.6. The folders are a working developer's own: `~/Workspace` holds 299 GB in 2.2 million files and 184,000 folders, `~/Library` 222 GB in 1.2 million files.
+Measured on 2026-12-08 with `dkit` 0.1.1 on a MacBook Pro with an Apple M4 Pro (14 cores), 24 GB of memory and its internal SSD, running macOS 26.6. The folders are a working developer's own: `~/Workspace` holds 299 GB in 2.2 million files and 184,000 folders, `~/Library` 222 GB in 1.2 million files.
 
 Each command was run three times and the middle time is shown, with the middle of the three memory figures. The quick rescan was run once, since it needs the last count to be more than 10 minutes old. Time is from start to finish; memory is the most the program used at any moment.
 
