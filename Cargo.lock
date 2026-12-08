@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "deskit"
-version = "0.1.0-alpha.7"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "deskit-core"
-version = "0.1.0-alpha.7"
+version = "0.1.0"
 dependencies = [
  "log",
  "serde",
