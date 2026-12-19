@@ -27,6 +27,7 @@ What Deskit does today and what comes next. Order may change; there are no dates
 | [Completion](commands/completion.md) | Tab-completion scripts for bash, zsh, fish, PowerShell and elvish |
 | [Update](commands/update.md) | Replaces a copy the install script put in place with the latest release, after checking its checksum. Never runs by itself |
 | [Remove](commands/remove.md) | Removes Deskit itself: its files and, where it is Deskit's own, the program |
+| [Desktop app](https://deskit.dev/app) | macOS: the same engine in a window and the menu bar, with a live monitor, keep awake, and cleanup with the same review, hold and undo. Free; a separate product, not open source |
 | [`--debug`](README.md#--debug) | A log of what was looked at and why, for bug reports. It stays on the machine |
 | [AI assistants](mcp.md) | An MCP server: an assistant can look, preview, clean and undo, but not release. Also an [agent skill](automation.md#agent-skill) and `llms.txt` |
 
@@ -35,7 +36,7 @@ What Deskit does today and what comes next. Order may change; there are no dates
 | Feature | What it will do |
 |---|---|
 | Uninstall on Windows and Linux | The same, for the other two systems |
-| Desktop app | A graphical app on the same engine: a live system monitor in the menu bar or system tray, a visual disk explorer, and cleanup with the same review, hold and undo |
+| Desktop app on Windows and Linux | The macOS app's monitor, keep awake and cleanup, in the system tray |
 | Install packages | winget for Windows and signed builds. A Homebrew tap and an install script for macOS and Linux exist |
 
 ## Later

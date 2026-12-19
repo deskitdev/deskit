@@ -1,6 +1,6 @@
 <div align="center">
   <h1><img src="assets/logo.svg" width="96" height="96" alt="Deskit logo"><br>Deskit</h1>
-  <p>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI and a desktop app for macOS.</p>
+  <p>Clean, uninstall, analyze disk and monitor macOS, Windows and Linux.<br>Free, open-source CLI and a free desktop app for macOS.</p>
   <p><a href="https://deskit.dev">Website</a> · <a href="https://deskit.dev/docs">Docs</a> · <a href="https://deskit.dev/app">Desktop app</a></p>
   <p>
     <a href="https://github.com/deskitdev/deskit/releases/latest"><img src="https://img.shields.io/github/v/release/deskitdev/deskit?style=flat-square" alt="Latest release"></a>
@@ -8,6 +8,11 @@
     <img src="https://img.shields.io/badge/built%20with-Rust-orange?style=flat-square" alt="Built with Rust">
   </p>
 </div>
+
+<p align="center">
+  <img src="assets/app-monitor.png" width="800" alt="The Deskit app's Monitor in its four looks, Light, Cream, Neon and Dark, side by side in diagonal bands"><br>
+  <sub>The <a href="#desktop-app">desktop app</a>'s Monitor, in its four looks. The app is not part of this repository.</sub>
+</p>
 
 ```
 $ dkit analyze --plain --limit 5 --top-files 0 /System/Library
@@ -44,9 +49,9 @@ $ dkit analyze --plain --limit 5 --top-files 0 /System/Library
 
 ## Desktop app
 
-The Deskit app puts the same engine in a window and the menu bar: a live system monitor (CPU, memory, disks, network at a glance), keep awake, and cleanup with the same review, hold and undo, a click away. It is out for Apple Silicon Macs running macOS 14 or later; Windows and Linux are to follow.
+The Deskit app puts the same engine in a window and the menu bar: a live monitor (CPU, GPU, memory, disks, network, temperatures and battery, each with a page and a menu bar item of its own), keep awake, and cleanup with the same review, hold and undo, a click away, along with a look at the Mac's own protections and at updates for your apps. Optional plugins add Capture (capture, mark up, copy or save), Share (a public address for local work) and Cursor (show where the pointer is). It is out for Apple Silicon Macs running macOS 14 or later; Windows and Linux are to follow.
 
-The app is a separate, paid product and is not open source: a 7 day trial, then a one-time purchase, with a part of it free to keep using. It does not need `dkit` installed, and `dkit` does not need the app; used together they share one history and one keep list. Download, price and what it sends: [deskit.dev/app](https://deskit.dev/app), [pricing](https://deskit.dev/pricing), [privacy](https://deskit.dev/privacy).
+The app is a separate product and is not open source. It is free, with no account; its optional plugins are paid, after a 7 day trial. It does not need `dkit` installed, and `dkit` does not need the app; used together they share one history and one keep list. Download, price and what it sends: [deskit.dev/app](https://deskit.dev/app), [pricing](https://deskit.dev/pricing), [privacy](https://deskit.dev/privacy).
 
 Everything in this repository, the `dkit` command and its server for AI assistants, is free and stays open source.
 

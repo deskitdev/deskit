@@ -1,6 +1,6 @@
 # Deskit documentation
 
-Deskit is a toolkit for keeping your computer clean and seeing how it is running. It works on macOS, Windows and Linux. These pages document the `dkit` command-line tool. The desktop app, for macOS, is described at [deskit.dev/app](https://deskit.dev/app).
+Deskit is a toolkit for keeping your computer clean and seeing how it is running. It works on macOS, Windows and Linux. These pages document the `dkit` command-line tool. The desktop app, free and for macOS, is described at [deskit.dev/app](https://deskit.dev/app).
 
 ## Commands
 
