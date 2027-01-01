@@ -74,6 +74,15 @@ fn run_quietly<S: AsRef<OsStr>>(
     if let Some(dir) = dir {
         command.current_dir(dir);
     }
+    // Started by a program without a console, such as the desktop app, each
+    // tool would otherwise open a console window of its own for a moment.
+    // Its output is read through the pipes either way.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let spawned = {
         // A thread that panicked while starting a program left nothing
         // half done that matters here, so a poisoned lock still starts.
@@ -232,5 +241,33 @@ mod tests {
         });
         assert_eq!(failures.into_inner().unwrap(), Vec::<&str>::new());
         assert_eq!(late.load(Ordering::SeqCst), 0);
+    }
+
+    /// Started without a console window, a console tool still writes where it
+    /// is read, and a stuck one is still stopped.
+    #[cfg(windows)]
+    #[test]
+    fn output_is_read_and_a_stuck_program_is_stopped_on_windows() {
+        const CMD: &str = r"C:\Windows\System32\cmd.exe";
+        let ran = run(
+            CMD,
+            &["/d", "/c", "echo out& echo err>&2& exit 3"],
+            None,
+            LIMIT,
+        )
+        .unwrap();
+        assert_eq!(
+            (ran.success, ran.stdout.as_str(), ran.stderr.as_str()),
+            (false, "out\r\n", "err\r\n")
+        );
+
+        let error = run(
+            r"C:\Windows\System32\ping.exe",
+            &["-n", "30", "127.0.0.1"],
+            None,
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(error.ends_with("did not answer in time"), "{error}");
     }
 }

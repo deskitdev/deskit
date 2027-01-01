@@ -299,8 +299,13 @@ pub fn replace(fetched: &Fetched, target: &Path) -> Result<()> {
     fs::set_permissions(&staged, old.permissions()).map_err(fail)?;
     #[cfg(not(unix))]
     let _ = old;
-    // On disk before it takes the old one's place.
-    fs::File::open(&staged)
+    // On disk before it takes the old one's place. Windows syncs only a file
+    // opened for writing. Elsewhere reading is enough, and all that the
+    // permissions just copied may allow.
+    fs::OpenOptions::new()
+        .read(true)
+        .write(cfg!(windows))
+        .open(&staged)
         .and_then(|file| file.sync_all())
         .map_err(fail)?;
     swap(&staged, target).map_err(fail)?;
@@ -321,6 +326,17 @@ fn swap(staged: &Path, target: &Path) -> std::io::Result<()> {
 fn swap(staged: &Path, target: &Path) -> std::io::Result<()> {
     let aside = set_aside_path(target);
     let _ = fs::remove_file(&aside);
+    if aside.symlink_metadata().is_ok() {
+        // Not a missing right, which is what the system's error says: the
+        // program the last update replaced is most likely still running.
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::ResourceBusy,
+            format!(
+                "{} cannot be deleted. Close every dkit that is still running and try again",
+                aside.display()
+            ),
+        ));
+    }
     fs::rename(target, &aside)?;
     if let Err(e) = fs::rename(staged, target) {
         let _ = fs::rename(&aside, target);
@@ -713,5 +729,55 @@ mod tests {
         writable(&target).unwrap();
         // The check leaves nothing behind.
         assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_new_program_takes_the_old_ones_place_which_stays_beside_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dkit.exe");
+        let aside = dir.path().join("dkit.exe.old");
+        let work = WorkDir::create().unwrap();
+        let fetched = Fetched {
+            version: "9.9.9".into(),
+            program: work.path.join("new.exe"),
+            _work: work,
+        };
+        fs::write(&fetched.program, "new").unwrap();
+        fs::write(&target, "first").unwrap();
+        let read = |path: &Path| fs::read_to_string(path).unwrap();
+
+        replace(&fetched, &target).unwrap();
+        assert_eq!(
+            (read(&target), read(&aside)),
+            ("new".into(), "first".into())
+        );
+
+        // The next update puts the one before it in place of that.
+        fs::write(&target, "second").unwrap();
+        replace(&fetched, &target).unwrap();
+        assert_eq!(read(&aside), "second");
+
+        // Unless it cannot be deleted, as while it still runs: then nothing
+        // changes, and the reason is not put down to missing rights.
+        fs::write(&target, "third").unwrap();
+        let open = fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&aside)
+            .unwrap();
+        let error = replace(&fetched, &target).unwrap_err().to_string();
+        assert!(
+            error.contains("dkit.exe.old cannot be deleted") && !error.contains("administrator"),
+            "{error}"
+        );
+        drop(open);
+        assert_eq!(
+            (read(&target), read(&aside)),
+            ("third".into(), "second".into())
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }

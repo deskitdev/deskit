@@ -47,6 +47,8 @@ impl Home {
             .env("HOME", &self.path)
             .env("USERPROFILE", &self.path)
             .env("TMPDIR", self.path.join("tmp"))
+            .env("TEMP", self.path.join("tmp"))
+            .env("TMP", self.path.join("tmp"))
             .env("LOCALAPPDATA", self.path.join("AppData/Local"))
             .env("APPDATA", self.path.join("AppData/Roaming"))
             .env_remove("XDG_DATA_HOME")
@@ -1282,7 +1284,6 @@ fn every_agent_package_starts_the_real_server_and_ships_the_skill() {
 /// A copy of the `dkit` under test inside the test's own home. `update` and
 /// `remove` act on the program that is running, so they are only ever run
 /// from such a copy, never from the one cargo built.
-#[cfg(unix)]
 struct Copy<'a> {
     home: &'a Home,
     path: PathBuf,
@@ -1290,10 +1291,15 @@ struct Copy<'a> {
     sum: String,
 }
 
-#[cfg(unix)]
 impl<'a> Copy<'a> {
     fn at(home: &'a Home, relative: &str) -> Self {
-        let path = home.path.join(relative);
+        // `dkit.exe` on Windows, which will not start it under another name,
+        // and with the separators `dkit` will report it with.
+        let path = home
+            .path
+            .join(format!("{relative}{}", std::env::consts::EXE_SUFFIX))
+            .components()
+            .collect::<PathBuf>();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_dkit"), &path).unwrap();
         let sum = deskit_core::update::checksum(&path).unwrap();
@@ -1314,10 +1320,7 @@ impl<'a> Copy<'a> {
     fn run(&self, args: &[&str], release: Option<&Path>) -> Output {
         let mut command = self.command(args);
         if let Some(release) = release {
-            command.env(
-                "DESKIT_DOWNLOAD_BASE",
-                format!("file://{}", release.display()),
-            );
+            command.env("DESKIT_DOWNLOAD_BASE", base_of(release));
         }
         command.output().unwrap()
     }
@@ -1343,32 +1346,113 @@ impl<'a> Copy<'a> {
         deskit_core::update::checksum(&self.path).is_ok_and(|sum| sum == self.sum)
     }
 
+    /// Whether it is now the program inside the fake release `name`.
+    fn is_from(&self, name: &str) -> bool {
+        let released = self
+            .home
+            .path
+            .join(format!("{name}-stage"))
+            .join(self.path.file_name().unwrap());
+        deskit_core::update::checksum(&self.path).unwrap()
+            == deskit_core::update::checksum(&released).unwrap()
+    }
+
     /// Nothing an update makes along the way is left behind.
     fn no_leftovers(&self) {
-        let beside: Vec<_> = fs::read_dir(self.path.parent().unwrap())
+        self.only_beside_it(&[]);
+    }
+
+    /// The same once it was replaced, when Windows keeps the program that was
+    /// running beside the new one.
+    fn no_leftovers_but_the_old_one(&self) {
+        if !cfg!(windows) {
+            return self.no_leftovers();
+        }
+        self.only_beside_it(&["dkit.exe.old"]);
+        let old = self.path.with_file_name("dkit.exe.old");
+        assert_eq!(deskit_core::update::checksum(&old).unwrap(), self.sum);
+    }
+
+    fn only_beside_it(&self, others: &[&str]) {
+        let mut beside: Vec<_> = fs::read_dir(self.path.parent().unwrap())
             .unwrap()
             .flatten()
             .map(|entry| entry.file_name())
             .collect();
-        assert_eq!(beside, ["dkit"]);
+        beside.sort();
+        let mut expected = vec![self.path.file_name().unwrap()];
+        expected.extend(others.iter().map(std::ffi::OsStr::new));
+        assert_eq!(beside, expected);
         let temp = self.home.path.join("tmp");
         assert_eq!(fs::read_dir(temp).unwrap().count(), 0);
     }
 }
 
+/// A release folder as `DESKIT_DOWNLOAD_BASE` takes it on each system.
+fn base_of(release: &Path) -> String {
+    if cfg!(windows) {
+        release.display().to_string()
+    } else {
+        format!("file://{}", release.display())
+    }
+}
+
 /// What a fake release's `dkit` is: a script that answers `--version`.
 #[cfg(unix)]
-fn fake_program(version: &str) -> String {
-    format!("#!/bin/sh\necho \"dkit {version}\"\n")
+fn write_fake_program(path: &Path, version: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::write(path, format!("#!/bin/sh\necho \"dkit {version}\"\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The same on Windows, where only a real program can be started as one: two
+/// lines of Rust, built by the compiler that built these tests.
+#[cfg(windows)]
+fn write_fake_program(path: &Path, version: &str) {
+    let source = path.with_extension("rs");
+    fs::write(
+        &source,
+        format!("fn main() {{\n    println!(\"dkit {version}\");\n}}\n"),
+    )
+    .unwrap();
+    let built = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["-C", "debuginfo=0", "-o"])
+        .arg(path)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    fs::remove_file(source).unwrap();
+}
+
+/// A link to a folder: a symbolic link, or on Windows a junction, which
+/// needs no special rights.
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // `mklink` takes a `/` inside a path for the start of an option.
+        let plain = |path: &Path| path.components().collect::<PathBuf>();
+        let made = Command::new(r"C:\Windows\System32\cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(plain(link))
+            .arg(plain(target))
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+    }
 }
 
 /// A folder holding a release as the release workflow publishes it: the
-/// archive for this system and its checksum. Built here, from a script,
-/// so no test downloads anything.
-#[cfg(unix)]
+/// archive for this system and its checksum. Built here, so no test
+/// downloads anything.
 fn fake_release(home: &Home, name: &str, version: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
     let file = deskit_core::update::asset().expect("a release exists for this system");
     let (dir, stage) = (
         home.path.join(name),
@@ -1376,11 +1460,17 @@ fn fake_release(home: &Home, name: &str, version: &str) -> PathBuf {
     );
     fs::create_dir_all(&dir).unwrap();
     fs::create_dir_all(&stage).unwrap();
-    fs::write(stage.join("dkit"), fake_program(version)).unwrap();
-    fs::set_permissions(stage.join("dkit"), fs::Permissions::from_mode(0o755)).unwrap();
+    let program = format!("dkit{}", std::env::consts::EXE_SUFFIX);
+    write_fake_program(&stage.join(program), version);
     fs::write(stage.join("README.md"), "readme").unwrap();
-    let packed = Command::new("/usr/bin/tar")
-        .arg("-czf")
+    // Windows gets a .zip, as the workflow makes it there.
+    let (tar, how) = if cfg!(windows) {
+        (r"C:\Windows\System32\tar.exe", "-acf")
+    } else {
+        ("/usr/bin/tar", "-czf")
+    };
+    let packed = Command::new(tar)
+        .arg(how)
         .arg(dir.join(file))
         .arg("-C")
         .arg(&stage)
@@ -1394,14 +1484,15 @@ fn fake_release(home: &Home, name: &str, version: &str) -> PathBuf {
     dir
 }
 
-#[cfg(unix)]
 #[test]
 fn update_checks_then_replaces_a_copy_that_stands_on_its_own() {
-    use std::os::unix::fs::PermissionsExt;
-
     let home = Home::new();
     let copy = Copy::at(&home, "bin/dkit");
-    fs::set_permissions(&copy.path, fs::Permissions::from_mode(0o750)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&copy.path, fs::Permissions::from_mode(0o750)).unwrap();
+    }
     let release = fake_release(&home, "release", "9.9.9");
     let current = env!("CARGO_PKG_VERSION");
 
@@ -1441,19 +1532,19 @@ fn update_checks_then_replaces_a_copy_that_stands_on_its_own() {
         (&"updated".into(), &"9.9.9".into()),
         "{done:#}"
     );
-    assert_eq!(
-        fs::read_to_string(&copy.path).unwrap(),
-        fake_program("9.9.9")
-    );
+    assert!(copy.is_from("release"));
     // The program kept the permissions it had.
-    let mode = copy.path.metadata().unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o750);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = copy.path.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
+    }
     let ran = Command::new(&copy.path).arg("--version").output().unwrap();
     assert_eq!(String::from_utf8(ran.stdout).unwrap(), "dkit 9.9.9\n");
-    copy.no_leftovers();
+    copy.no_leftovers_but_the_old_one();
 }
 
-#[cfg(unix)]
 #[test]
 fn update_leaves_a_current_or_newer_copy_alone_unless_forced() {
     let home = Home::new();
@@ -1484,14 +1575,10 @@ fn update_leaves_a_current_or_newer_copy_alone_unless_forced() {
     // Asked to, it installs the release whatever its version.
     let done = copy.json(&["update", "--yes", "--force", "--json"], Some(&same));
     assert_eq!(done["state"], "updated", "{done:#}");
-    assert_eq!(
-        fs::read_to_string(&copy.path).unwrap(),
-        fake_program(current)
-    );
-    copy.no_leftovers();
+    assert!(copy.is_from("same"));
+    copy.no_leftovers_but_the_old_one();
 }
 
-#[cfg(unix)]
 #[test]
 fn update_refuses_a_download_it_cannot_check() {
     let home = Home::new();
@@ -1573,7 +1660,6 @@ fn update_refuses_a_download_it_cannot_check() {
     assert_eq!(done["state"], "updated");
 }
 
-#[cfg(unix)]
 #[test]
 fn update_leaves_a_homebrew_or_cargo_copy_to_them() {
     let home = Home::new();
@@ -1615,20 +1701,20 @@ fn update_leaves_a_homebrew_or_cargo_copy_to_them() {
         assert!(copy.untouched());
     }
     // Reached through a link, as Homebrew's own bin folder reaches it.
-    let real = home.path.join("brew/Cellar/deskit/0.1.0/bin/dkit");
-    fs::create_dir_all(home.path.join("brew/bin")).unwrap();
-    let link = home.path.join("brew/bin/dkit");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-    let output = home
-        .command_for(&link, &["update", "--yes", "--json"])
-        .env(
-            "DESKIT_DOWNLOAD_BASE",
-            format!("file://{}", release.display()),
-        )
-        .output()
-        .unwrap();
-    let told: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(told["state"], "managed", "{told:#}");
+    #[cfg(unix)]
+    {
+        let real = home.path.join("brew/Cellar/deskit/0.1.0/bin/dkit");
+        fs::create_dir_all(home.path.join("brew/bin")).unwrap();
+        let link = home.path.join("brew/bin/dkit");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let output = home
+            .command_for(&link, &["update", "--yes", "--json"])
+            .env("DESKIT_DOWNLOAD_BASE", base_of(&release))
+            .output()
+            .unwrap();
+        let told: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(told["state"], "managed", "{told:#}");
+    }
     assert_eq!(fs::read_dir(home.path.join("tmp")).unwrap().count(), 0);
 }
 
@@ -1667,7 +1753,6 @@ fn update_stops_at_a_folder_it_may_not_write_to() {
 
 /// Everything Deskit keeps for one home: a run that holds something, a
 /// keep list and a debug log. Returns the data folder.
-#[cfg(unix)]
 fn deskit_files(home: &Home) -> PathBuf {
     home.file("code/shop/package.json", 2);
     home.file("code/shop/node_modules/pkg/index.js", 20_000);
@@ -1677,6 +1762,8 @@ fn deskit_files(home: &Home) -> PathBuf {
     home.ok(&["purge", "folders", "add", "code"]);
     let data = if cfg!(target_os = "macos") {
         home.path.join("Library/Application Support/Deskit")
+    } else if cfg!(windows) {
+        home.path.join("AppData").join("Local").join("Deskit")
     } else {
         home.path.join(".local/share/deskit")
     };
@@ -1684,7 +1771,6 @@ fn deskit_files(home: &Home) -> PathBuf {
     data
 }
 
-#[cfg(unix)]
 #[test]
 fn remove_shows_what_it_would_delete_then_deletes_deskit_and_nothing_else() {
     let home = Home::new();
@@ -1710,7 +1796,8 @@ fn remove_shows_what_it_would_delete_then_deletes_deskit_and_nothing_else() {
     assert!(preview["held_bytes"].as_u64().unwrap() > 0);
     assert_eq!(
         (&preview["program"]["delete"], &preview["program"]["origin"]),
-        (&true.into(), &"standalone".into())
+        // Windows will not delete a program that is running.
+        (&cfg!(not(windows)).into(), &"standalone".into())
     );
     let text = copy.run(&["remove", "--dry-run"], None);
     let text = String::from_utf8(text.stdout).unwrap();
@@ -1749,10 +1836,11 @@ fn remove_shows_what_it_would_delete_then_deletes_deskit_and_nothing_else() {
     assert_eq!(done["removed"].as_array().unwrap().len(), 3, "{done:#}");
     assert_eq!(
         (&done["data_dir_removed"], &done["program_removed"]),
-        (&true.into(), &true.into())
+        (&true.into(), &cfg!(not(windows)).into())
     );
     assert!(done["failed"].as_array().unwrap().is_empty());
-    assert!(!data.exists() && !copy.path.exists());
+    assert!(!data.exists());
+    assert_eq!(copy.path.exists(), cfg!(windows));
     // The folder the program was in is the person's, and stays.
     assert!(copy.path.parent().unwrap().is_dir());
     // What was held is gone with holding; everything else is as it was.
@@ -1767,7 +1855,6 @@ fn remove_shows_what_it_would_delete_then_deletes_deskit_and_nothing_else() {
     assert_eq!(fs::read(home.path.join(".zshrc")).unwrap(), vec![1u8; 50]);
 }
 
-#[cfg(unix)]
 #[test]
 fn remove_leaves_the_program_to_homebrew_or_cargo_and_says_how() {
     for (place, origin, command) in [
@@ -1807,7 +1894,6 @@ fn remove_leaves_the_program_to_homebrew_or_cargo_and_says_how() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn remove_with_nothing_to_delete_says_so_and_needs_no_go_ahead() {
     let home = Home::new();
@@ -1826,9 +1912,9 @@ fn remove_with_nothing_to_delete_says_so_and_needs_no_go_ahead() {
     // Looking made nothing.
     assert!(!home.exists("Library/Application Support/Deskit"));
     assert!(!home.exists(".local/share/deskit"));
+    assert!(!home.exists("AppData/Local/Deskit"));
 }
 
-#[cfg(unix)]
 #[test]
 fn remove_never_goes_through_a_link_in_place_of_its_data_folder() {
     let home = Home::new();
@@ -1838,19 +1924,47 @@ fn remove_never_goes_through_a_link_in_place_of_its_data_folder() {
     let moved = home.path.join("Documents/moved");
     fs::create_dir_all(moved.parent().unwrap()).unwrap();
     fs::rename(&data, &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, &data).unwrap();
+    link_folder(&moved, &data);
 
     let done = copy.json(&["remove", "--yes", "--json"], None);
-    assert!(done["removed"].as_array().unwrap().is_empty(), "{done:#}");
-    assert_eq!(done["data_dir_removed"], false);
+    // Windows leaves the program to the person, so there nothing at all is
+    // left to delete, and the answer is the plan rather than an outcome.
+    let left = if cfg!(windows) {
+        assert_eq!(done["dry_run"], true, "{done:#}");
+        assert!(done["items"].as_array().unwrap().is_empty(), "{done:#}");
+        &done["left_alone"]
+    } else {
+        assert!(done["removed"].as_array().unwrap().is_empty(), "{done:#}");
+        assert_eq!(done["data_dir_removed"], false);
+        &done["failed"]
+    };
     assert!(
-        done["failed"][0]["reason"]
+        left[0]["reason"]
             .as_str()
             .unwrap()
             .contains("symbolic link")
     );
     assert!(moved.join("runs").is_dir() && moved.join("keep.txt").is_file());
     assert!(data.symlink_metadata().is_ok());
+}
+
+/// `cmd` and Windows PowerShell hand `~` over as it was typed.
+#[cfg(windows)]
+#[test]
+fn a_tilde_typed_on_windows_is_the_home_folder() {
+    let home = Home::new();
+    home.file("code/big.bin", 50_000);
+    for typed in ["~/code", r"~\code"] {
+        let report = home.json(&["analyze", typed, "--json"]);
+        assert_eq!(
+            report["root"],
+            home.path.join("code").to_string_lossy().as_ref(),
+            "{report:#}"
+        );
+        assert_eq!(report["file_count"], 1);
+    }
+    home.ok(&["keep", "add", r"~\code"]);
+    assert!(home.ok(&["keep"]).contains("~/code"));
 }
 
 #[test]
