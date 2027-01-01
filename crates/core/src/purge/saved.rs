@@ -236,15 +236,14 @@ mod tests {
         assert!(list.paths.is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_is_saved_as_the_folder_it_leads_to_and_not_past_home() {
         let home = Home::new();
         let env = home.env();
         let real = home.folder("disk/code");
-        std::os::unix::fs::symlink(&real, home.path.join("code")).unwrap();
+        crate::env::link_folder(&real, home.path.join("code")).unwrap();
         let outside = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path(), home.path.join("elsewhere")).unwrap();
+        crate::env::link_folder(outside.path(), home.path.join("elsewhere")).unwrap();
 
         let mut list = SavedFolders::load(&env).unwrap();
         assert_eq!(

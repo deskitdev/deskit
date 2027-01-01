@@ -229,6 +229,33 @@ pub(crate) fn set_modified(path: &Path, time: SystemTime) {
     options.open(path).unwrap().set_modified(time).unwrap();
 }
 
+/// A link to a folder, for tests: a symbolic link, or on Windows a junction,
+/// which needs no special rights and which the system follows the same way.
+#[cfg(test)]
+pub(crate) fn link_folder(target: impl AsRef<Path>, link: impl AsRef<Path>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        // `mklink` takes a `/` inside a path for the start of an option, so
+        // each path is put together again with the system's separator.
+        let plain = |path: &Path| path.components().collect::<PathBuf>();
+        let made = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(plain(link.as_ref()))
+            .arg(plain(target.as_ref()))
+            .output()?;
+        if made.status.success() {
+            return Ok(());
+        }
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&made.stderr).into_owned(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

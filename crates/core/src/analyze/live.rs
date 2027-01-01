@@ -638,4 +638,24 @@ mod tests {
             Err(crate::Error::NotADirectory(_))
         ));
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_listed_and_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write(&outside.path().join("huge.bin"), 900_000);
+        write(&dir.path().join("in/orig.bin"), 300_000);
+        crate::env::link_folder(outside.path(), dir.path().join("escape")).unwrap();
+
+        let report = scan(dir.path(), &Options::default()).unwrap();
+        assert!((300_000..600_000).contains(&report.total_bytes));
+        let live = Live::new(dir.path()).unwrap();
+        live.run();
+        let folder = live.folder(&list(live.root()).unwrap());
+        assert!((300_000..600_000).contains(&folder.bytes));
+        assert_eq!(folder.dir_count, 1);
+        let escape = folder.rows.iter().find(|row| row.name == "escape").unwrap();
+        assert!(!escape.is_dir && !escape.counting);
+    }
 }

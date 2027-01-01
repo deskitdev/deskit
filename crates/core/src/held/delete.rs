@@ -74,7 +74,7 @@ const SYSTEM_LOCKS: u32 = 0x2_0000 | 0x4_0000 | 0x10_0000;
 pub(crate) fn delete_tree(path: &Path) -> Vec<Refused> {
     let quick = match path.symlink_metadata() {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
+        Ok(_) => remove_one(path),
         Err(e) => Err(e),
     };
     match quick {
@@ -111,6 +111,28 @@ pub(crate) fn delete_tree(path: &Path) -> Vec<Refused> {
     walk.refused
 }
 
+/// Deletes one entry that is not a folder to go into: a file, or a link as
+/// itself. Windows takes a link to a folder, a junction included, for a kind
+/// of folder: `remove_file` refuses it, and `remove_dir` removes the link and
+/// leaves what it leads to alone.
+fn remove_one(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if path.symlink_metadata()?.file_type().is_symlink_dir() {
+            return fs::remove_dir(path);
+        }
+    }
+    fs::remove_file(path)
+}
+
+/// Whether Windows refused because a program has the file open
+/// (`ERROR_SHARING_VIOLATION`). `ErrorKind` has no name for it, and the
+/// system's own sentence is long.
+pub(crate) fn in_use(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(32)
+}
+
 struct Walk<'a> {
     root: &'a Path,
     /// The user Deskit runs as; `None` where the system has no such idea.
@@ -132,7 +154,7 @@ impl Walk<'_> {
             }
         };
         if !meta.is_dir() {
-            return self.unlink(path, |p| fs::remove_file(p));
+            return self.unlink(path, remove_one);
         }
         self.open_folder(path, &meta);
         let listed = match fs::read_dir(path) {
@@ -297,6 +319,10 @@ impl Walk<'_> {
         // system protection.
         if cfg!(target_os = "macos") && error.raw_os_error() == Some(1) {
             return (path.into(), Refusal::Protected);
+        }
+        if in_use(error) {
+            let error = "in use by another program".into();
+            return (path.into(), Refusal::Other { error });
         }
         (
             path.into(),
@@ -646,5 +672,105 @@ mod tests {
             Refusal::NotOwner { owner: 502 }.to_string(),
             "owned by another user (uid 502)"
         );
+    }
+
+    /// A program with the file open that lets no other delete it.
+    #[cfg(windows)]
+    fn hold_open(path: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ alone.
+        fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(path)
+            .unwrap()
+    }
+
+    /// The facts the rest relies on: the standard library calls a junction a
+    /// link and not a folder, and only `remove_dir` takes one away.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_reported_as_a_link_and_goes_without_its_target() {
+        let (_dir, base) = temp();
+        let kept = file(&base.join("outside/kept.txt"), "kept");
+        let link = base.join("link");
+        crate::env::link_folder(base.join("outside"), &link).unwrap();
+
+        let kind = link.symlink_metadata().unwrap().file_type();
+        assert!(kind.is_symlink() && !kind.is_dir() && !kind.is_file());
+        let listed = fs::read_dir(&base).unwrap().flatten();
+        let entry = listed.into_iter().find(|e| e.file_name() == "link");
+        assert!(entry.unwrap().file_type().unwrap().is_symlink());
+        assert!(fs::remove_file(&link).is_err());
+
+        assert!(delete_tree(&link).is_empty());
+        assert!(link.symlink_metadata().is_err());
+        assert_eq!(fs::read_to_string(kept).unwrap(), "kept");
+    }
+
+    /// One file in use sends the whole tree through the slow way, entry by
+    /// entry, which must take junctions as links too.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_is_named_and_everything_else_goes_junctions_included() {
+        let (_dir, base) = temp();
+        let kept = file(&base.join("outside/deep/kept.txt"), "kept");
+        let item = base.join("item");
+        let busy = file(&item.join("a/busy.db"), "b");
+        file(&item.join("a/free.db"), "f");
+        file(&item.join("z/free.db"), "f");
+        for link in ["a/link", "link", "z/link"] {
+            crate::env::link_folder(base.join("outside"), item.join(link)).unwrap();
+        }
+        let open = hold_open(&busy);
+
+        let refused = delete_tree(&item);
+
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(refused[0].path, busy);
+        assert_eq!(refused[0].reason.to_string(), "in use by another program");
+        let left = |folder: &Path| fs::read_dir(folder).unwrap().count();
+        assert_eq!((left(&item), left(&item.join("a"))), (1, 1));
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "kept");
+
+        drop(open);
+        assert!(delete_tree(&item).is_empty());
+        assert!(!item.exists());
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "kept");
+    }
+
+    /// Windows refuses to delete a read-only file to a program that does not
+    /// ask for it, and Go's module cache is made of them.
+    #[cfg(windows)]
+    #[test]
+    fn read_only_files_and_folders_are_deleted() {
+        let (_dir, base) = temp();
+        let item = base.join("item");
+        let busy = file(&item.join("busy.db"), "b");
+        let set = |path: &Path| {
+            let mut permissions = fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(path, permissions).unwrap();
+        };
+        let lay_out = || {
+            for name in ["m/go.mod", "m/sub/a.go"] {
+                set(&file(&item.join(name), "x"));
+            }
+            set(&item.join("m/sub"));
+        };
+        // Entry by entry, because of the file in use, and then at once.
+        lay_out();
+        let open = hold_open(&busy);
+        let refused = delete_tree(&item);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(!item.join("m").exists());
+        drop(open);
+        lay_out();
+        assert!(delete_tree(&item).is_empty());
+        assert!(!item.exists());
+
+        let alone = file(&base.join("alone.txt"), "x");
+        set(&alone);
+        assert!(delete_tree(&alone).is_empty() && !alone.exists());
     }
 }

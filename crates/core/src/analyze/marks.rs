@@ -323,18 +323,16 @@ mod tests {
         assert_eq!(home.mark("code/web/node_modules"), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_is_never_marked() {
-        use std::os::unix::fs::symlink;
-
         let home = Home::new();
         home.file("elsewhere/data");
         home.file("code/web/package.json");
         home.file("code/real/node_modules/pkg/x.js");
         fs::create_dir_all(home.path.join(".cache")).unwrap();
-        symlink(home.path.join("elsewhere"), home.path.join(".cache/linked")).unwrap();
-        symlink(
+        crate::env::link_folder(home.path.join("elsewhere"), home.path.join(".cache/linked"))
+            .unwrap();
+        crate::env::link_folder(
             home.path.join("code/real/node_modules"),
             home.path.join("code/web/node_modules"),
         )

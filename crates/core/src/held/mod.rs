@@ -21,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use self::delete::in_use;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use self::delete::pretend;
 pub use self::delete::{Refusal, Refused};
@@ -234,7 +235,13 @@ pub(crate) fn unmoved(path: &Path) -> std::result::Result<(), String> {
 
 fn describe(error: &std::io::Error) -> String {
     use std::io::ErrorKind;
+    if in_use(error) {
+        return "is in use".into();
+    }
     match error.kind() {
+        // Windows refuses to move a folder while a program has a file in it
+        // open, and gives the same error as for missing rights.
+        ErrorKind::PermissionDenied if cfg!(windows) => "in use, or permission denied".into(),
         ErrorKind::PermissionDenied => "permission denied".into(),
         ErrorKind::CrossesDevices => "is on a different disk, which is not supported yet".into(),
         ErrorKind::NotFound => "is no longer there".into(),
@@ -533,15 +540,12 @@ mod tests {
         assert_eq!(fs::read_to_string(foreign).unwrap(), "theirs");
     }
 
-    #[cfg(unix)]
     #[test]
     fn refuses_links_and_paths_that_were_swapped_after_the_preview() {
-        use std::os::unix::fs::symlink;
-
         let home = Home::new();
         let novel = home.file("Documents/novel/chapter1.txt", "once upon a time");
         home.file("Library/Caches/app/x", "x");
-        symlink(
+        crate::env::link_folder(
             home.path.join("Documents/novel"),
             home.path.join("Library/Caches/link"),
         )
@@ -549,7 +553,8 @@ mod tests {
         // The plan named ~/Stuff/Caches/novel. Before the clean runs, the
         // Caches folder is replaced by a link into Documents.
         fs::create_dir_all(home.path.join("Stuff")).unwrap();
-        symlink(home.path.join("Documents"), home.path.join("Stuff/Caches")).unwrap();
+        crate::env::link_folder(home.path.join("Documents"), home.path.join("Stuff/Caches"))
+            .unwrap();
 
         let outcome = home.clean(&[
             "Library/Caches/link",
@@ -1153,5 +1158,71 @@ mod tests {
         let outcome = execute(&[], &home.env(), &home.store(), Hold::Costly, now()).unwrap();
         assert_eq!(outcome.run_id, None);
         assert!(!home.store().root().exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junctions_inside_what_was_held_go_or_come_back_as_links() {
+        let home = Home::new();
+        let kept = home.file("elsewhere/kept.txt", "kept");
+        let elsewhere = kept.parent().unwrap().to_path_buf();
+        let lay_out = || {
+            home.file("Library/Caches/app/x", "x");
+            let link = home.path.join("Library/Caches/app/link");
+            crate::env::link_folder(&elsewhere, &link).unwrap();
+            link
+        };
+        let store = home.store();
+
+        // Held and put back: still a link to the same folder.
+        let link = lay_out();
+        home.clean(&["Library/Caches/app"]);
+        assert!(link.symlink_metadata().is_err());
+        restore(None, &home.env(), &store).unwrap();
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(link.join("kept.txt")).unwrap(), "kept");
+
+        // Held and released.
+        let id = home.clean(&["Library/Caches/app"]).run_id.unwrap();
+        assert_eq!(store.release(&id).unwrap().items, 1);
+        assert!(!store.items_dir(&id).exists());
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "kept");
+
+        // Freed at once.
+        lay_out();
+        let targets = [home.target("Library/Caches/app")];
+        let outcome = execute(&targets, &home.env(), &store, Hold::Nothing, now()).unwrap();
+        assert_eq!((outcome.freed_count, outcome.held_count), (1, 0));
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "kept");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_a_program_has_open_is_left_where_it_is_and_says_so() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let home = Home::new();
+        let inside = home.file("Library/Caches/app/busy.db", "busy");
+        let alone = home.file("Library/Caches/alone.db", "busy");
+        home.file("Library/Caches/free/x", "x");
+        let open = |path: &Path| {
+            let mut options = fs::File::options();
+            options.read(true).share_mode(1).open(path).unwrap()
+        };
+        let held_open = (open(&inside), open(&alone));
+
+        let outcome = home.clean(&[
+            "Library/Caches/app",
+            "Library/Caches/alone.db",
+            "Library/Caches/free",
+        ]);
+
+        assert_eq!(outcome.moved_count, 1);
+        assert_eq!(
+            reasons(&outcome.failed),
+            ["in use, or permission denied", "is in use"]
+        );
+        drop(held_open);
+        assert_eq!(fs::read_to_string(&inside).unwrap(), "busy");
+        assert_eq!(fs::read_to_string(&alone).unwrap(), "busy");
     }
 }

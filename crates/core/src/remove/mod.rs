@@ -761,4 +761,41 @@ mod tests {
         let planned = plan(&env, &install, &exe).unwrap();
         assert!(!planned.program.delete);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn junctions_are_never_followed_or_deleted() {
+        // `runs` is a junction to a folder elsewhere.
+        let home = Home::new();
+        let env = home.env();
+        let (install, exe) = home.install("bin/dkit.exe");
+        let data = env.data_dir();
+        fs::create_dir_all(&data).unwrap();
+        let photos = home.file("Pictures/a.jpg", "photo");
+        crate::env::link_folder(photos.parent().unwrap(), data.join("runs")).unwrap();
+
+        let planned = plan(&env, &install, &exe).unwrap();
+        assert!(planned.items.is_empty());
+        assert_eq!(planned.left_alone.len(), 1);
+        assert_eq!(planned.left_alone[0].reason, "is a symbolic link");
+        let done = execute(&env, &install, &exe).unwrap();
+        assert!(done.removed.is_empty() && !done.data_dir_removed);
+        assert!(photos.exists() && data.join("runs").symlink_metadata().is_ok());
+
+        // The whole data folder is one.
+        let home = Home::new();
+        let env = home.env();
+        let (install, exe) = home.install("bin/dkit.exe");
+        let held = home.file("Documents/elsewhere/runs/x/items/0", "mine");
+        let data = env.data_dir();
+        fs::create_dir_all(data.parent().unwrap()).unwrap();
+        crate::env::link_folder(home.path.join("Documents/elsewhere"), &data).unwrap();
+
+        let planned = plan(&env, &install, &exe).unwrap();
+        assert!(planned.items.is_empty());
+        assert!(planned.left_alone[0].reason.contains("symbolic link"));
+        let done = execute(&env, &install, &exe).unwrap();
+        assert!(done.removed.is_empty() && !done.data_dir_removed);
+        assert!(held.exists() && data.symlink_metadata().is_ok());
+    }
 }

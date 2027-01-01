@@ -496,8 +496,7 @@ fn nothing_refused_before_measuring_is_measured() {
     home.file(".cache/mine/x", 1_000, now, DAY * 30);
     home.file(".cache/off/x", 1_000, now, DAY * 30);
     home.file("Documents/thesis.txt", 1_000, now, DAY * 30);
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(home.at("Documents"), home.at(".cache/link")).unwrap();
+    crate::env::link_folder(home.at("Documents"), home.at(".cache/link")).unwrap();
     let env = home.env().with_keep([home.at(".cache/kept")]);
     let rules = parse(&[
         rule("off", &["~/.cache/off"], "default = false"),
@@ -525,14 +524,12 @@ fn nothing_refused_before_measuring_is_measured() {
     let mut reasons: Vec<&str> = plan.skipped.iter().map(|s| s.reason.as_str()).collect();
     let mut expected = vec![
         "on your keep list",
+        "is a symbolic link",
         "inside a protected folder",
         "too close to the top of your home folder",
         "on your keep list",
+        "is a symbolic link",
     ];
-    if cfg!(unix) {
-        expected.insert(1, "is a symbolic link");
-        expected.insert(5, "is a symbolic link");
-    }
     reasons.sort_unstable();
     expected.sort_unstable();
     assert_eq!(reasons, expected);

@@ -167,3 +167,16 @@ fn a_file_known_by_its_id_alone_is_counted_once_with_its_other_links() {
     let single = Facts { links: 1, ..facts };
     assert!(first_sighting(&single, &seen));
 }
+
+#[cfg(windows)]
+#[test]
+fn a_junction_is_not_measured_through() {
+    let (_dir, base) = temp();
+    file(&base.join("outside/huge.bin"), 900_000);
+    file(&base.join("tree/own.bin"), 3000);
+    crate::env::link_folder(base.join("outside"), base.join("tree/link")).unwrap();
+    let paths = vec![base.join("tree"), base.join("tree/link")];
+    same_as_one_by_one(&paths);
+    let measured = measure_many(&paths);
+    assert!(measured[0].bytes < 10_000 && measured[1].bytes < 10_000);
+}

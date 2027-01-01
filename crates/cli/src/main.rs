@@ -5,11 +5,12 @@ mod tui;
 
 use std::io::{IsTerminal, Write};
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use clap::builder::TypedValueParser;
 use clap::builder::styling::{AnsiColor, Style as HelpStyle, Styles};
 use clap::{CommandFactory, Parser, Subcommand};
 use deskit_core::held::{self, HOLD_PERIOD, Hold, KeepList, Released, Store};
@@ -187,6 +188,7 @@ enum Command {
     #[command(visible_alias = "analyse")]
     Analyze {
         /// Directory to scan. Defaults to the current directory.
+        #[arg(value_parser = typed_path())]
         path: Option<PathBuf>,
         /// Number of entries to list in the plain output.
         #[arg(long, default_value_t = 15)]
@@ -241,7 +243,7 @@ enum Command {
         run: Option<String>,
         /// Only put back these: an item the run holds, or a folder with held
         /// items inside it. `dkit history <run>` lists them.
-        #[arg(value_name = "PATH")]
+        #[arg(value_name = "PATH", value_parser = typed_path())]
         paths: Vec<PathBuf>,
     },
     /// List past runs and whether they can still be undone.
@@ -309,12 +311,12 @@ enum Command {
 enum KeepAction {
     /// Never clean these folders or files.
     Add {
-        #[arg(required = true, value_name = "PATH")]
+        #[arg(required = true, value_name = "PATH", value_parser = typed_path())]
         paths: Vec<PathBuf>,
     },
     /// Allow these to be cleaned again.
     Remove {
-        #[arg(required = true, value_name = "PATH")]
+        #[arg(required = true, value_name = "PATH", value_parser = typed_path())]
         paths: Vec<PathBuf>,
     },
 }
@@ -406,12 +408,12 @@ enum PurgeAction {
 enum FoldersAction {
     /// Look in these folders from now on.
     Add {
-        #[arg(required = true, value_name = "PATH")]
+        #[arg(required = true, value_name = "PATH", value_parser = typed_path())]
         paths: Vec<PathBuf>,
     },
     /// Stop looking in these folders.
     Remove {
-        #[arg(required = true, value_name = "PATH")]
+        #[arg(required = true, value_name = "PATH", value_parser = typed_path())]
         paths: Vec<PathBuf>,
     },
 }
@@ -422,7 +424,7 @@ struct PurgeArgs {
     action: Option<PurgeAction>,
     /// Folders to look in. Defaults to the folders saved with
     /// `dkit purge folders`, or the current folder when none are saved.
-    #[arg(value_name = "PATH")]
+    #[arg(value_name = "PATH", value_parser = typed_path())]
     paths: Vec<PathBuf>,
     /// Show what would be removed without changing anything.
     #[arg(long, conflicts_with_all = ["yes", "release", "hold"])]
@@ -595,6 +597,33 @@ impl Command {
             Command::Uninstall(args) => !(args.list || args.dry_run || args.yes),
             _ => false,
         }
+    }
+}
+
+/// Reads a path argument. Unix shells put the home folder in place of a
+/// leading `~` themselves; `cmd` and Windows PowerShell hand it over as
+/// typed, while `dkit` shows paths and examples that start with it on every
+/// system.
+fn typed_path() -> impl TypedValueParser<Value = PathBuf> {
+    clap::builder::PathBufValueParser::new().map(|path| {
+        if !cfg!(windows) || !path.starts_with("~") {
+            return path;
+        }
+        match Env::from_system() {
+            Ok(env) => in_home(&path, env.home()),
+            Err(_) => path,
+        }
+    })
+}
+
+/// `~` or `~/x` as a path in `home`; anything else, `./~` included, as it is.
+fn in_home(path: &Path, home: &Path) -> PathBuf {
+    match path.strip_prefix("~") {
+        // Name by name, so the separators come out as the system writes them.
+        Ok(rest) => rest
+            .components()
+            .fold(home.to_path_buf(), |full, name| full.join(name)),
+        Err(_) => path.to_path_buf(),
     }
 }
 
@@ -885,7 +914,7 @@ fn run_update(mode: Mode, args: UpdateArgs) -> Result<()> {
         }
     }
 
-    let narrate = !mode.json && std::io::stderr().is_terminal();
+    let narrate = !mode.json && std::io::stderr().is_terminal() && plain::escapes_work();
     let fetched = update::fetch(&source, &mut |step| {
         if narrate {
             eprint!("\r\x1b[2K  {step}…");
@@ -1688,7 +1717,7 @@ fn scan_projects(
     env: &Env,
     options: &purge::Options,
 ) -> Result<purge::Plan> {
-    let narrate = !mode.json && std::io::stderr().is_terminal();
+    let narrate = !mode.json && std::io::stderr().is_terminal() && plain::escapes_work();
     let mut last = Instant::now();
     let plan = purge::plan_with_steps(roots, env, options, SystemTime::now(), &mut |step| {
         // A scan visits thousands of folders; naming each would only flicker.
@@ -1721,7 +1750,7 @@ fn scan(
     env: &Env,
     options: &clean::Options,
 ) -> Result<clean::Plan> {
-    let narrate = !mode.json && std::io::stderr().is_terminal();
+    let narrate = !mode.json && std::io::stderr().is_terminal() && plain::escapes_work();
     let plan = clean::plan_with_steps(rules, env, options, SystemTime::now(), &mut |step| {
         if narrate {
             match step {
@@ -1795,4 +1824,21 @@ fn run_release(mode: Mode, run: Option<String>, yes: bool) -> Result<()> {
         anyhow::bail!("{}", stopped.join("; "));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_leading_tilde_is_the_home_folder_and_any_other_is_a_name() {
+        let home = Path::new("home").join("sam");
+        let read = |typed: &str| in_home(Path::new(typed), &home);
+        assert_eq!(read("~"), home);
+        assert_eq!(read("~/"), home);
+        assert_eq!(read("~/code/web"), home.join("code").join("web"));
+        for other in ["~sam/code", "./~", "code/~", "a~", "code"] {
+            assert_eq!(read(other), Path::new(other), "{other}");
+        }
+    }
 }

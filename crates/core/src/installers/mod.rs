@@ -884,4 +884,50 @@ mod tests {
         // Nothing was created to hold anything either.
         assert!(listing(&home).is_empty());
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn junctions_are_neither_taken_nor_followed() {
+        let home = Home::new();
+        let real = home.installer("Documents/archive/Editor.dmg", "disk-image");
+        home.file("Downloads/notes.txt", b"x");
+        let archive = home.path.join("Documents/archive");
+        crate::env::link_folder(&archive, home.path.join("Downloads/archive.pkg")).unwrap();
+        crate::env::link_folder(&archive, home.path.join("Desktop")).unwrap();
+
+        let plan = home.everything();
+
+        assert!(plan.found.is_empty(), "{:#?}", plan.found);
+        assert_eq!(plan.folders, [home.path.join("Downloads")]);
+        assert_eq!(
+            skipped(&home, &plan),
+            [
+                (
+                    "Desktop".to_string(),
+                    "is not a real folder, so it was not looked in".to_string()
+                ),
+                (
+                    "Downloads/archive.pkg".to_string(),
+                    "is a symbolic link".to_string()
+                ),
+            ]
+        );
+        let targets = ["Downloads/archive.pkg", "Desktop/Editor.dmg"].map(|relative| Target {
+            rule_id: "disk-image".into(),
+            path: home.path.join(relative),
+            bytes: 1,
+            is_dir: false,
+            recovery: Recovery::Download,
+        });
+        let outcome = execute(&targets, &home.env(), &home.store(), SystemTime::now()).unwrap();
+        let reasons: Vec<&str> = outcome.failed.iter().map(|f| f.reason.as_str()).collect();
+        assert_eq!(
+            reasons,
+            [
+                "is a symbolic link",
+                "its location changed since the preview",
+            ]
+        );
+        assert!(real.exists());
+    }
 }

@@ -371,13 +371,12 @@ mod tests {
         assert_eq!(synced(&other.env(), &other.folder("Documents/code")), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_marker_may_be_a_link_as_the_system_makes_it() {
         let home = Home::new();
         let documents = home.folder("Documents/code");
         let drive = home.folder("Library/Mobile Documents/com~apple~CloudDocs");
-        std::os::unix::fs::symlink(home.path.join("Documents"), drive.join("Documents")).unwrap();
+        crate::env::link_folder(home.path.join("Documents"), drive.join("Documents")).unwrap();
         assert!(synced(&home.env(), &documents).is_some());
     }
 
@@ -401,28 +400,26 @@ mod tests {
         assert_eq!(service(&env, "/home/sam/tmp/x"), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_into_a_synced_folder_is_judged_by_where_it_leads() {
-        use std::os::unix::fs::symlink;
-
         let home = Home::new();
         let project = home.folder("Library/CloudStorage/GoogleDrive-sam@example.com/code/web");
         home.folder("code");
         home.folder("Dropbox/site");
         home.folder("plain/site");
         // The link a sync client leaves in home, and one the person made.
-        symlink(
+        crate::env::link_folder(
             home.path
                 .join("Library/CloudStorage/GoogleDrive-sam@example.com"),
             home.path.join("Drive"),
         )
         .unwrap();
-        symlink(&project, home.path.join("code/web")).unwrap();
-        symlink(home.path.join("Dropbox/site"), home.path.join("code/site")).unwrap();
+        crate::env::link_folder(&project, home.path.join("code/web")).unwrap();
+        crate::env::link_folder(home.path.join("Dropbox/site"), home.path.join("code/site"))
+            .unwrap();
         // A link out of a synced folder, and one between ordinary folders.
-        symlink(home.path.join("plain"), home.path.join("Dropbox/plain")).unwrap();
-        symlink(home.path.join("plain"), home.path.join("code/plain")).unwrap();
+        crate::env::link_folder(home.path.join("plain"), home.path.join("Dropbox/plain")).unwrap();
+        crate::env::link_folder(home.path.join("plain"), home.path.join("code/plain")).unwrap();
         let env = home.env();
         let service =
             |relative: &str| synced(&env, &home.path.join(relative)).map(|synced| synced.service);

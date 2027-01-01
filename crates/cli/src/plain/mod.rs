@@ -42,7 +42,9 @@ impl Style {
         // NO_COLOR and FORCE_COLOR are the conventions most tools follow.
         let color = !set("NO_COLOR")
             && (set("FORCE_COLOR")
-                || (tty && std::env::var("TERM").map_or(true, |term| term != "dumb")));
+                || (tty
+                    && std::env::var("TERM").map_or(true, |term| term != "dumb")
+                    && escapes_work()));
         let width = if tty {
             ratatui::crossterm::terminal::size().map_or(80, |(columns, _)| columns as usize)
         } else {
@@ -154,6 +156,20 @@ impl Style {
     pub fn gap(&self, left: &str, right: &str) -> String {
         let used = 2 + columns(left) + columns(right);
         " ".repeat(self.width.saturating_sub(used).max(2))
+    }
+}
+
+/// Whether the terminal acts on escape codes, for colour and for a line that
+/// is written over. A classic Windows console shows them as text until the
+/// program asks it not to, which this does; everywhere else they just work.
+pub fn escapes_work() -> bool {
+    #[cfg(windows)]
+    {
+        ratatui::crossterm::ansi_support::supports_ansi()
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 

@@ -1008,16 +1008,14 @@ mod tests {
         assert!(unusable[0].reason.contains("kept in sync by iCloud Drive"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_into_a_synced_folder_gives_no_way_in() {
-        use std::os::unix::fs::symlink;
-
         let home = Home::new();
         let synced = home.node_project("Dropbox/site", 100);
         home.node_project("code/web", 100);
-        symlink(home.path.join("Dropbox/site"), home.path.join("code/site")).unwrap();
-        symlink(home.path.join("Dropbox"), home.path.join("box")).unwrap();
+        crate::env::link_folder(home.path.join("Dropbox/site"), home.path.join("code/site"))
+            .unwrap();
+        crate::env::link_folder(home.path.join("Dropbox"), home.path.join("box")).unwrap();
 
         // Named as a starting folder, the link is judged by where it leads.
         for root in ["code/site", "box", "box/site"] {
@@ -1119,16 +1117,13 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn linked_folders_are_neither_taken_nor_entered() {
-        use std::os::unix::fs::symlink;
-
         let home = Home::new();
         let real = home.node_project("code/web", 100);
         home.file("code/linked/package.json", 2);
-        symlink(&real, home.path.join("code/linked/node_modules")).unwrap();
-        symlink(home.path.join("code"), home.path.join("shortcut")).unwrap();
+        crate::env::link_folder(&real, home.path.join("code/linked/node_modules")).unwrap();
+        crate::env::link_folder(home.path.join("code"), home.path.join("shortcut")).unwrap();
 
         assert_eq!(paths(&home, &home.everything()), ["code/web/node_modules"]);
     }

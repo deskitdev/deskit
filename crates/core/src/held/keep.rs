@@ -209,12 +209,11 @@ mod tests {
         assert!(list.paths.is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_path_through_a_link_is_stored_where_it_really_is() {
         let home = Home::new();
         fs::create_dir_all(home.path.join("real/cache")).unwrap();
-        std::os::unix::fs::symlink(home.path.join("real"), home.path.join("link")).unwrap();
+        crate::env::link_folder(home.path.join("real"), home.path.join("link")).unwrap();
         let mut list = KeepList::load(&home.env()).unwrap();
         let (stored, _) = list.add(Path::new("link/cache"), &home.path).unwrap();
         assert_eq!(stored, home.path.join("real/cache"));

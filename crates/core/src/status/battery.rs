@@ -155,7 +155,7 @@ pub(super) fn add_registry(battery: &mut Battery, text: &str) {
 fn health(full: Option<u64>, design: Option<u64>) -> Option<f32> {
     let (full, design) = (full?, design?);
     // A gauge that has lost its figures reports zeros; that is not wear.
-    (full > 0 && design > 0).then(|| (full as f64 / design as f64 * 100.0) as f32)
+    (full > 0 && design > 0).then_some((full as f64 / design as f64 * 100.0) as f32)
 }
 
 /// Reads the first system battery under `dir`, which is laid out as the
