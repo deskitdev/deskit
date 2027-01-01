@@ -53,10 +53,13 @@ description = "Packages npm has downloaded. They are fetched again when needed."
 category = "developer"
 recovery = "download"
 paths = ["{LOCALAPPDATA}/npm-cache/_cacache"]
-
-# Apps built on Chromium keep web caches inside their own data folder. Only
-# these exact folder names are reachable there; the engine refuses any other.
 default = false
+
+# Apps built on Chromium keep web caches inside their own data folder. In
+# both app data folders the engine refuses anything directly inside an app's
+# folder but these names and those of the next two rules. Any other shape of
+# path in {LOCALAPPDATA}, such as a browser profile's caches, passes only
+# because guard.rs lists it: a new one is refused until it is listed too.
 [[rule]]
 id = "desktop-app-caches"
 name = "Desktop app caches"
@@ -85,11 +88,14 @@ paths = [
 ]
 # Folders named `Cache` that hold package downloads and app builds rather
 # than web caches, so they do not rebuild unnoticed. The first two have rules
-# below. All of these locations are from each tool's documentation, not from
-# a Windows machine we looked at.
+# below. These locations are from each tool's documentation, but for NuGet's
+# and node-gyp's, which were seen on a Windows 11 machine holding package
+# downloads and build headers.
 exclude = [
     "{LOCALAPPDATA}/pip/Cache",
     "{LOCALAPPDATA}/uv/cache",
+    "{LOCALAPPDATA}/NuGet/Cache",
+    "{LOCALAPPDATA}/node-gyp/Cache",
     "{LOCALAPPDATA}/Yarn/Cache",
     "{LOCALAPPDATA}/Cypress/Cache",
     "{LOCALAPPDATA}/electron/Cache",

@@ -153,7 +153,7 @@ These limits are built into the program. No rule can lift them.
 - **Only your home folder and your temp folder are in reach.** Nothing system-wide, nothing belonging to another user.
 - **Your files are protected**: Documents, Desktop, Downloads, Pictures, Music, Movies, cloud folders.
 - **Keys and settings are protected**: `.ssh`, `.gnupg`, cloud credentials, keychains, app preferences and app data. Any folder that contains one of these is protected too.
-- **One narrow exception**: inside an app's data folder, a short list of exact cache folder names (such as `Cache`, `GPUCache`, `logs`) can be cleaned. Everything else in there stays protected.
+- **One narrow exception**: inside an app's data folder, a short list of exact cache folder names (such as `Cache`, `GPUCache`, `logs`) can be cleaned. Everything else in there stays protected. On Windows this covers `AppData\Roaming` and `AppData\Local`; in `AppData\Local` a fixed list of other places can be cleaned too: what is inside the temp, crash dump, shader cache and internet cache folders, File Explorer's thumbnail and icon caches, the npm download cache, and the cache folders inside Chrome, Edge, Brave and Firefox profiles. Installed programs, Store apps' data and the rest of a browser profile are never touched.
 - **Symbolic links are never followed or removed.** A folder reached through a link is judged by where it really is.
 - **Everything is checked twice**: once when planning, and again at the moment each item is moved, in case something changed in between.
 - **Apps in use are left alone**: if an app's cache changed in the last few minutes, the app is probably running and its cache is skipped.

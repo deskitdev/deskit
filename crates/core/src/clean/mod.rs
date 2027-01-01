@@ -509,23 +509,91 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    // A rule written far too wide, against a home laid out as Windows does.
+    #[test]
+    fn a_rule_too_wide_reaches_only_caches_in_local_app_data() {
+        let home = Home::new();
+        let caches = [
+            "Google/Chrome/User Data/Default/Cache",
+            "SomeApp/Cache",
+            "Temp/old.tmp",
+            "npm-cache/_cacache",
+        ];
+        for name in caches {
+            home.file(&format!("AppData/Local/{name}/x"), 1_000);
+        }
+        for name in [
+            "Google/Chrome/User Data/Default/Cookies",
+            "Google/Chrome/User Data/Default/Login Data",
+            "Google/Chrome/User Data/Default/Local Storage/db",
+            "Microsoft/WindowsApps/python.exe",
+            "Packages/Some.App/LocalCache/x",
+            "Programs/Editor/editor.exe",
+            "SomeApp/data/projects.db",
+        ] {
+            home.file(&format!("AppData/Local/{name}"), 1_000);
+        }
+        home.file("AppData/LocalLow/SomeApp/save.dat", 1_000);
+        let env = home
+            .env()
+            .with_var("LOCALAPPDATA", home.path.join("AppData/Local"));
+
+        let plan = plan(
+            &rules(
+                r#"
+                [[rule]]
+                id = "wide"
+                name = "Wide"
+                description = "d"
+                category = "caches"
+                recovery = "automatic"
+                paths = [
+                    "{LOCALAPPDATA}/*",
+                    "{LOCALAPPDATA}/*/*",
+                    "{LOCALAPPDATA}/*/*/*",
+                    "{LOCALAPPDATA}/*/*/*/*",
+                    "{LOCALAPPDATA}/*/*/*/*/*",
+                    "~/AppData/LocalLow/*",
+                    "~/AppData/LocalLow/*/*",
+                ]
+                "#,
+            ),
+            &env,
+            &Options::default(),
+            SystemTime::now(),
+        )
+        .unwrap();
+
+        let mut taken: Vec<String> = plan.groups[0]
+            .items
+            .iter()
+            .map(|item| {
+                item.path
+                    .strip_prefix(home.path.join("AppData").join("Local"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        taken.sort();
+        assert_eq!(taken, caches);
+    }
+
     #[test]
     fn links_cannot_redirect_a_rule_into_user_data() {
-        use std::os::unix::fs::symlink;
-
         let home = Home::new();
         home.file("Documents/novel/chapter1.txt", 5_000);
         home.file("Library/Caches/real/x", 1_000);
         // A cache entry that is a link to user data.
-        symlink(
+        crate::env::link_folder(
             home.path.join("Documents/novel"),
             home.path.join("Library/Caches/sneaky"),
         )
         .unwrap();
         // A whole cache folder that is a link into user data.
         fs::create_dir_all(home.path.join("Other")).unwrap();
-        symlink(home.path.join("Documents"), home.path.join("Other/Caches")).unwrap();
+        crate::env::link_folder(home.path.join("Documents"), home.path.join("Other/Caches"))
+            .unwrap();
 
         let plan = run(
             &home,
