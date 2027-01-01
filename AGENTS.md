@@ -212,4 +212,4 @@ CONTRIBUTING.md      for people sending changes: setup, safe testing, what a pul
 1. `cargo fmt`, `cargo clippy --all-targets`, `cargo test`.
 2. Run the command you changed, against a fake home if it changes files.
 3. Update the matching page in `docs/commands/` when behaviour a user sees has changed. Options every command takes are described in `docs/README.md`. A new command gets a page there, a row in `docs/README.md` and a line in `llms.txt`. If it changes what an agent should do, update `skills/deskit/SKILL.md` and the MCP tools too. The plugins for assistants (`.claude-plugin/`, `.codex-plugin/`, `gemini-extension.json`) carry both by reference, so they change only when the server's command, the skill's location or the version does. Their `version` must equal the one in `Cargo.toml`; a test checks.
-4. Platforms: only macOS has been exercised on a real machine so far. Say which platforms you tested.
+4. Platforms: macOS has been exercised on a real machine, and Windows 11 against a test home folder. Say which platforms you tested.

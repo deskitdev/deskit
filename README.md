@@ -45,7 +45,7 @@ $ dkit analyze --plain --limit 5 --top-files 0 /System/Library
 - **Fast and light**: on a MacBook Pro (M4 Pro), `dkit analyze` sizes 2.2 million files (299 GB) in 10 seconds using 22 MB of memory, and a clean preview of the whole home folder takes 4 seconds. [How it was measured](docs/performance.md).
 - **Private**: `dkit` has no account and no telemetry. Everything runs on your machine, and the network is only used when you run `dkit update`.
 
-> **Where it has been run.** Every feature has been run on macOS. On Linux, every command has been run in an Ubuntu 24.04 container and the basics in Fedora 42 and Alpine 3.22 containers, all on an Apple silicon Mac (arm64) against a test home folder; not yet on x86-64, on a machine with its own sensors, or in a desktop session. The Windows code and rules pass the tests but have not been run on a real machine.
+> **Where it has been run.** Every feature has been run on macOS. On Linux, every command has been run in an Ubuntu 24.04 container and the basics in Fedora 42 and Alpine 3.22 containers, all on an Apple silicon Mac (arm64) against a test home folder; not yet on x86-64, on a machine with its own sensors, or in a desktop session. On Windows 11 (x86-64), every command has been run on a real machine against a test home folder, except the full-screen views; symbolic links and a second drive were not tried.
 
 ## Desktop app
 

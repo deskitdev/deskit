@@ -55,7 +55,7 @@ CI runs the same checks, with warnings counted as errors, on Linux, Windows and 
 
 - Run the command you changed, against a fake home if it changes files.
 - Update what describes it: the page in `docs/commands/`, and `docs/mcp.md` if a tool for AI assistants changed. A new command also gets a row in `docs/README.md` and a line in `llms.txt`. Tests fail when `docs/mcp.md` does not list exactly the server's tools, or when the agent skill or `llms.txt` name a command or option that does not exist; the other pages are not checked.
-- Say which systems you tested on. Only macOS has been used on a real machine so far, so results from Windows and Linux are especially useful.
+- Say which systems you tested on. macOS has been used on a real machine, and Windows 11 against a test home folder, so results from Linux and from more Windows machines are especially useful.
 - Keep commits small, with a short [Conventional Commits](https://www.conventionalcommits.org) subject such as `fix: skip unreadable folders in analyze`.
 
 ## What comes next

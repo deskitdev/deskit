@@ -68,7 +68,7 @@ These are readings, stated as the system gives them. There is no score and no ve
 | GPU load, memory in use, name | the GPU's entry in `ioreg` | the `amdgpu` driver's files under `/sys/class/drm` | not read |
 | Fan speeds | not read | the kernel's `hwmon` sensors | not read |
 
-Only macOS has been run on a real machine (an Apple silicon Mac). On Linux, `status` has been run in Ubuntu 24.04, Fedora 42 and Alpine 3.22 containers on that Mac (arm64): CPU load, time split, load average, memory, swap, disks, network and processes matched what `/proc`, `free`, `df` and `ip` said. A container has no battery, temperature sensors, fans, GPU or disk device of its own, so there those readings were absent, as they should be. The Linux files for them are tested on copies only.
+macOS has been run on a real machine (an Apple silicon Mac), and Windows 11 on one x86-64 PC, where the processor, memory, swap, disks, disk activity, network and processes were given and the other readings were absent. On Linux, `status` has been run in Ubuntu 24.04, Fedora 42 and Alpine 3.22 containers on that Mac (arm64): CPU load, time split, load average, memory, swap, disks, network and processes matched what `/proc`, `free`, `df` and `ip` said. A container has no battery, temperature sensors, fans, GPU or disk device of its own, so there those readings were absent, as they should be. The Linux files for them are tested on copies only.
 
 With `--json`:
 

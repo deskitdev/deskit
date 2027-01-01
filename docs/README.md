@@ -62,4 +62,4 @@ Every feature here has been run on macOS.
 
 On Linux, every command has been run in an Ubuntu 24.04 container, and `status`, `doctor`, `clean`, `purge`, `installers`, `undo` and `release` in Fedora 42 and Alpine 3.22 containers, all on an Apple silicon Mac (arm64, kernel 6.18), against a test home folder holding caches that real tools made there. Not yet run: x86-64, a machine with its own battery, temperature sensors, fans, GPU or disks (a container has none of these, so those readings were only ever absent), and a desktop session with real desktop apps. Uninstall is macOS only.
 
-The Windows code paths and cleanup rules exist and pass the test suite, but have not yet been run on a real machine. Treat them as untested.
+On Windows 11 (x86-64), every command has been run on a real machine against a test home folder, except the full-screen views; symbolic links and a second drive were not tried.
